@@ -17,7 +17,10 @@
 //
 // Errors are typed: a JSON-RPC error object from the daemon is an *Error, an
 // HTTP response that is not JSON-RPC is an *HTTPError, an oversize answer wraps
-// ErrResponseTooLarge, and anything else is a transport or decoding failure.
+// ErrResponseTooLarge, and anything else is a transport or decoding failure. A
+// failure that provably happened before any of the request was sent wraps
+// ErrNotSent; every other failure leaves open whether the daemon acted on the
+// request.
 package jsonrpc
 
 import (
@@ -28,6 +31,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -57,6 +61,18 @@ const (
 // larger than the client's limit (see WithMaxResponseBytes).
 var ErrResponseTooLarge = errors.New("jsonrpc: response is larger than the client reads")
 
+// ErrNotSent is wrapped into the error of a call that failed before any of the
+// request could be sent: it could not be encoded, or no connection to the
+// daemon could be made. The daemon cannot have acted on such a request, so even
+// a call that changes state may be retried.
+//
+// Its absence proves nothing: an error without it may come from a request the
+// daemon received and acted on. A failed connection is only recognised when the
+// HTTP transport reports its progress through net/http/httptrace, as
+// http.Transport does; with a RoundTripper that does not, no transport failure
+// wraps ErrNotSent.
+var ErrNotSent = errors.New("request was not sent")
+
 // Error is a JSON-RPC error object returned by the daemon. Its presence means
 // the daemon received and refused (or failed) the call.
 type Error struct {
@@ -67,6 +83,15 @@ type Error struct {
 
 func (e *Error) Error() string {
 	return fmt.Sprintf("daemon error %d: %s", e.Code, e.Message)
+}
+
+// ErrorCode returns the code of the JSON-RPC error object err wraps, if any.
+func ErrorCode(err error) (code int, ok bool) {
+	var rpcErr *Error
+	if errors.As(err, &rpcErr) {
+		return rpcErr.Code, true
+	}
+	return 0, false
 }
 
 // HTTPError is returned when the daemon answers with something that is not a
@@ -350,17 +375,19 @@ func (c *Client) post(ctx context.Context, method string, params any, opts []Cal
 	}
 	body, err := json.Marshal(request{JSONRPC: "2.0", ID: c.nextID.Add(1), Method: method, Params: params})
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: encode request: %w", method, err)
+		return nil, nil, fmt.Errorf("%s: encode request: %w: %w", method, ErrNotSent, err)
 	}
 
 	cancel := context.CancelFunc(func() {})
 	if _, ok := ctx.Deadline(); !ok {
 		ctx, cancel = context.WithTimeout(ctx, c.defaultTimeout)
 	}
+	var progress sendProgress
+	ctx = httptrace.WithClientTrace(ctx, progress.trace())
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
 		cancel()
-		return nil, nil, fmt.Errorf("%s: build request: %w", method, withoutURL(err))
+		return nil, nil, fmt.Errorf("%s: build request: %w: %w", method, ErrNotSent, withoutURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -370,9 +397,42 @@ func (c *Client) post(ctx context.Context, method string, params any, opts []Cal
 	resp, err := c.http.Do(req)
 	if err != nil {
 		cancel()
+		if progress.provablyNotSent() {
+			return nil, nil, fmt.Errorf("%s: %w: %w", method, ErrNotSent, withoutURL(err))
+		}
 		return nil, nil, fmt.Errorf("%s: %w", method, withoutURL(err))
 	}
 	return resp, cancel, nil
+}
+
+// sendProgress records, through httptrace, how far http.Transport got with a
+// request.
+type sendProgress struct {
+	// started is set when the transport begins looking for a connection. It
+	// shows the transport reports progress at all: a RoundTripper that does
+	// not may have sent the request without saying so.
+	started atomic.Bool
+	// connected is set when the transport has a connection to write the
+	// request on. From then on part or all of the request may have reached the
+	// daemon. (Knowing that the write completed would not be enough to say
+	// the opposite: the transport reports a finished write only after the
+	// bytes are on their way, and a failure seen by the caller can overtake
+	// that report.)
+	connected atomic.Bool
+}
+
+func (p *sendProgress) trace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		GetConn: func(string) { p.started.Store(true) },
+		GotConn: func(httptrace.GotConnInfo) { p.connected.Store(true) },
+	}
+}
+
+// provablyNotSent reports whether the transport never had a connection for the
+// request, so no byte of it can have been sent: resolving, dialling or the TLS
+// handshake failed, or the context ended first.
+func (p *sendProgress) provablyNotSent() bool {
+	return p.started.Load() && !p.connected.Load()
 }
 
 // withoutURL drops the request URL net/http puts in front of its errors

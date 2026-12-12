@@ -551,3 +551,127 @@ func TestCallStreamDecodeErrorStops(t *testing.T) {
 		t.Errorf("error %v, want the StreamFunc's error", err)
 	}
 }
+
+func TestErrorCode(t *testing.T) {
+	err := fmt.Errorf("outer: %w", &Error{Code: 1003, Message: "pending"})
+	if code, ok := ErrorCode(err); !ok || code != 1003 {
+		t.Fatalf("ErrorCode = %d, %v; want 1003, true", code, ok)
+	}
+	if _, ok := ErrorCode(&HTTPError{StatusCode: 502}); ok {
+		t.Fatal("ErrorCode reported a code for an *HTTPError")
+	}
+	if _, ok := ErrorCode(nil); ok {
+		t.Fatal("ErrorCode reported a code for nil")
+	}
+}
+
+func TestConnectionRefusedIsNotSent(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	c, err := New("http://" + addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.Call(context.Background(), "transactions.submit", struct{}{}, nil)
+	if !errors.Is(err, ErrNotSent) {
+		t.Fatalf("err = %v; want it to wrap ErrNotSent", err)
+	}
+}
+
+func TestEncodeFailureIsNotSent(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("the request reached the server")
+	})
+	err := c.Call(context.Background(), "m", map[string]any{"bad": make(chan int)}, nil)
+	if !errors.Is(err, ErrNotSent) {
+		t.Fatalf("err = %v; want it to wrap ErrNotSent", err)
+	}
+}
+
+// TestFailuresAfterSendingAreNotNotSent checks the dangerous direction: a call
+// the daemon received must never be reported as not sent, because a caller may
+// then retry a payment.
+func TestFailuresAfterSendingAreNotNotSent(t *testing.T) {
+	hangUp := func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	}
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	stall := func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}
+	truncated := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"res`)
+	}
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+		timeout time.Duration
+		stream  bool
+	}{
+		{"connection closed without an answer", hangUp, 0, false},
+		{"no answer before the deadline", stall, 200 * time.Millisecond, false},
+		{"truncated answer", truncated, 0, false},
+		{"truncated answer, streamed", truncated, 0, true},
+		{"no answer before the deadline, streamed", stall, 200 * time.Millisecond, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := server(t, tt.handler)
+			ctx := context.Background()
+			if tt.timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tt.timeout)
+				defer cancel()
+			}
+			var err error
+			if tt.stream {
+				err = c.CallStream(ctx, "m", struct{}{}, func(dec *json.Decoder, open json.Delim) error {
+					return jsonstream.SkipValue(dec)
+				})
+			} else {
+				err = c.Call(ctx, "m", struct{}{}, nil)
+			}
+			if err == nil {
+				t.Fatal("call succeeded")
+			}
+			if errors.Is(err, ErrNotSent) {
+				t.Fatalf("err = %v; it wraps ErrNotSent although the server received the request", err)
+			}
+		})
+	}
+}
+
+type failingTransport struct{}
+
+func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("custom transport failed")
+}
+
+// TestUnknownTransportIsNeverNotSent: a RoundTripper that does not report its
+// progress may have sent the request, so its failures are not ErrNotSent.
+func TestUnknownTransportIsNeverNotSent(t *testing.T) {
+	c, err := New("http://127.0.0.1:1", WithHTTPClient(&http.Client{Transport: failingTransport{}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.Call(context.Background(), "m", struct{}{}, nil)
+	if err == nil || errors.Is(err, ErrNotSent) {
+		t.Fatalf("err = %v; want a failure that does not wrap ErrNotSent", err)
+	}
+}
