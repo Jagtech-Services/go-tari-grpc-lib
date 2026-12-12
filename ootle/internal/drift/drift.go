@@ -11,7 +11,9 @@
 // type the check reports:
 //
 //   - a struct whose JSON field names differ from the Rust struct's serde
-//     names, in either direction;
+//     names, in either direction, when the Rust struct derives serde (one
+//     with hand-written serde impls, such as OotleAddress, has no field names
+//     on the wire and is covered by its fingerprint alone);
 //   - a string type whose constants differ from a Rust enum's unit variants;
 //   - any change to the Rust definition since the fingerprint recorded in the
 //     package's testdata/upstream-fingerprints.txt, which catches changed field
@@ -77,6 +79,21 @@ type Marked struct {
 }
 
 var markerRE = regexp.MustCompile(`(?m)^\s*Upstream:\s*(\S+)#([A-Za-z_][A-Za-z0-9_]*)\s*$`)
+
+// serdeDeriveRE matches a derive list (possibly inside cfg_attr) naming
+// serde's Serialize or Deserialize, with or without a path.
+var serdeDeriveRE = regexp.MustCompile(`\bderive\([^)]*\b(?:Serialize|Deserialize)\b`)
+
+// derivesSerde reports whether it derives serde's Serialize or Deserialize.
+// Only then are a struct's field names its wire names.
+func derivesSerde(it *rustsrc.Item) bool {
+	for _, a := range it.Attrs {
+		if serdeDeriveRE.MatchString(a) {
+			return true
+		}
+	}
+	return false
+}
 
 // ScanPackage reads the non-test Go files in dir and returns the types that
 // carry an Upstream marker, sorted by Go name.
@@ -379,7 +396,7 @@ func (u *Upstream) Compare(m Marked) []string {
 	}
 	var diffs []string
 	switch {
-	case m.IsStruct && it.Kind == "struct" && it.Shape == "named" && !it.Serde.Transparent:
+	case m.IsStruct && it.Kind == "struct" && it.Shape == "named" && !it.Serde.Transparent && derivesSerde(it):
 		names, err := u.wireNames(m.Ref.Path, it, 0)
 		if err != nil {
 			return []string{fmt.Sprintf("%s mirrors %s: %v", m.GoName, m.Ref, err)}
@@ -397,7 +414,8 @@ func (u *Upstream) Compare(m Marked) []string {
 		}
 		diffs = append(diffs, setDiff(m.GoName, m.Ref, "variant", m.Consts, units)...)
 	}
-	// Anything else (custom JSON, tagged enums) is covered by the fingerprint.
+	// Anything else (hand-written serde, tagged enums, newtypes) is covered by
+	// the fingerprint.
 	return diffs
 }
 

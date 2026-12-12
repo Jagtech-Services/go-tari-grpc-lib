@@ -272,3 +272,41 @@ func TestStrings(t *testing.T) {
 		t.Errorf("CompareSets = %q, want %q", d, want)
 	}
 }
+
+// A Rust struct with hand-written serde impls (tari-ootle's OotleAddress is
+// written as a bech32m string) has no field names on the wire, so only its
+// fingerprint is compared. One that derives serde, directly or under
+// cfg_attr, still has its fields compared.
+func TestCompareFieldsOnlyWhenSerdeIsDerived(t *testing.T) {
+	const goAddr = "package sample\n\n// Addr is opaque.\n//\n// Upstream: addr.rs#OotleAddress\ntype Addr struct {\n\tnetwork int\n}\n"
+	const rustStruct = "pub struct OotleAddress {\n    network: Network,\n    account_key: [u8; 32],\n}\n"
+	for _, tc := range []struct {
+		name  string
+		attrs string
+		diffs int
+	}{
+		{"hand-written impls", "#[derive(Debug, Clone, PartialEq, Eq, Hash)]\n#[cfg_attr(feature = \"ts\", derive(ts_rs::TS), ts(export, type = \"string\"))]\n", 0},
+		{"borsh only", "#[derive(Debug, borsh::BorshSerialize, BorshDeserialize)]\n", 0},
+		{"derive", "#[derive(Debug, Serialize, Deserialize)]\n", 2},
+		{"cfg_attr derive", "#[derive(Debug)]\n#[cfg_attr(feature = \"serde\", derive(serde::Serialize, serde::Deserialize))]\n", 2},
+		{"deserialize only", "#[derive(serde::Deserialize)]\n", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkgDir, srcDir := t.TempDir(), t.TempDir()
+			if err := os.WriteFile(filepath.Join(pkgDir, "addr.go"), []byte(goAddr), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			rust := tc.attrs + rustStruct + "impl Serialize for OotleAddress {}\n"
+			if err := os.WriteFile(filepath.Join(srcDir, "addr.rs"), []byte(rust), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			marked, err := ScanPackage(pkgDir)
+			if err != nil || len(marked) != 1 {
+				t.Fatalf("ScanPackage = %+v, %v", marked, err)
+			}
+			if d := NewUpstream(srcDir).Compare(marked[0]); len(d) != tc.diffs {
+				t.Errorf("differences = %q, want %d", d, tc.diffs)
+			}
+		})
+	}
+}
