@@ -1,0 +1,553 @@
+package jsonrpc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle/internal/jsonstream"
+)
+
+// server starts an httptest server whose handler is h and returns a Client for
+// it.
+func server(t *testing.T, h http.HandlerFunc, opts ...Option) *Client {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	c, err := New(srv.URL, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func writeJSON(w http.ResponseWriter, body string) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, body)
+}
+
+func TestCallSendsJSONRPCRequest(t *testing.T) {
+	var got struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Method  string          `json:"method"`
+		Params  json.RawMessage `json:"params"`
+	}
+	var path, contentType, auth string
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		path, contentType, auth = r.URL.Path, r.Header.Get("Content-Type"), r.Header.Get("Authorization")
+		if r.Method != http.MethodPost {
+			t.Errorf("method %s, want POST", r.Method)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Error(err)
+		}
+		writeJSON(w, `{"jsonrpc":"2.0","id":1,"result":{"answer":42}}`)
+	})
+
+	var result struct {
+		Answer int `json:"answer"`
+	}
+	params := map[string]string{"name_or_address": "acct"}
+	if err := c.Call(context.Background(), "accounts.get", params, &result, WithBearerToken("tok")); err != nil {
+		t.Fatal(err)
+	}
+	if result.Answer != 42 {
+		t.Errorf("result %+v", result)
+	}
+	if path != DefaultPath {
+		t.Errorf("path %q, want %q", path, DefaultPath)
+	}
+	if contentType != "application/json" {
+		t.Errorf("Content-Type %q", contentType)
+	}
+	if auth != "Bearer tok" {
+		t.Errorf("Authorization %q", auth)
+	}
+	if got.JSONRPC != "2.0" || got.Method != "accounts.get" || string(got.Params) != `{"name_or_address":"acct"}` {
+		t.Errorf("request %+v", got)
+	}
+	var id uint64
+	if err := json.Unmarshal(got.ID, &id); err != nil || id == 0 {
+		t.Errorf("id %s is not a positive number", got.ID)
+	}
+}
+
+func TestCallWithoutTokenSendsNoAuthorization(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if a, ok := r.Header["Authorization"]; ok {
+			t.Errorf("Authorization header sent: %q", a)
+		}
+		writeJSON(w, `{"jsonrpc":"2.0","id":1,"result":null}`)
+	})
+	if err := c.Call(context.Background(), "auth.method", struct{}{}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRequestIDsAreUnique(t *testing.T) {
+	seen := map[string]bool{}
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID json.RawMessage `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if seen[string(req.ID)] {
+			t.Errorf("id %s reused", req.ID)
+		}
+		seen[string(req.ID)] = true
+		writeJSON(w, `{"jsonrpc":"2.0","id":1,"result":true}`)
+	})
+	for i := 0; i < 5; i++ {
+		if err := c.Call(context.Background(), "m", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCallReturnsJSONRPCError(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		// Some servers send a non-2xx status alongside a JSON-RPC error.
+		w.WriteHeader(http.StatusUnauthorized)
+		writeJSON(w, `{"jsonrpc":"2.0","id":1,"error":{"code":401,"message":"Unauthorized","data":{"why":"expired"}}}`)
+	})
+	err := c.Call(context.Background(), "accounts.list", struct{}{}, nil)
+	var rpcErr *Error
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("error %v is not an *Error", err)
+	}
+	if rpcErr.Code != 401 || rpcErr.Message != "Unauthorized" || string(rpcErr.Data) != `{"why":"expired"}` {
+		t.Errorf("error %+v", rpcErr)
+	}
+	if !strings.HasPrefix(err.Error(), "accounts.list: ") {
+		t.Errorf("error %q does not name the method", err)
+	}
+}
+
+func TestCallReportsNonJSONRPCResponse(t *testing.T) {
+	cases := map[string]struct {
+		status int
+		body   string
+	}{
+		"html 502":            {http.StatusBadGateway, "<html>\x00bad\x1b[31m gateway</html>"},
+		"empty 200":           {http.StatusOK, ""},
+		"no result, no error": {http.StatusOK, `{"jsonrpc":"2.0","id":1}`},
+		"array":               {http.StatusOK, `[1,2]`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := server(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			err := c.Call(context.Background(), "m", nil, nil)
+			var httpErr *HTTPError
+			if !errors.As(err, &httpErr) {
+				t.Fatalf("error %v is not an *HTTPError", err)
+			}
+			if httpErr.StatusCode != tc.status {
+				t.Errorf("status %d, want %d", httpErr.StatusCode, tc.status)
+			}
+			if strings.ContainsAny(httpErr.Body, "\x00\x1b") {
+				t.Errorf("body %q keeps control characters", httpErr.Body)
+			}
+		})
+	}
+}
+
+func TestHTTPErrorBodyIsTruncated(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, strings.Repeat("x", 10_000))
+	})
+	err := c.Call(context.Background(), "m", nil, nil)
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("error %v is not an *HTTPError", err)
+	}
+	if len(httpErr.Body) > maxErrorBodyBytes {
+		t.Errorf("body is %d bytes, want at most %d", len(httpErr.Body), maxErrorBodyBytes)
+	}
+}
+
+func TestCallNullResultIsSuccess(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, `{"jsonrpc":"2.0","id":1,"result":null}`)
+	})
+	out := map[string]int{"kept": 1}
+	if err := c.Call(context.Background(), "m", nil, &out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCallDecodeErrorIsReported(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, `{"jsonrpc":"2.0","id":1,"result":{"n":"not a number"}}`)
+	})
+	var out struct {
+		N int `json:"n"`
+	}
+	err := c.Call(context.Background(), "m", nil, &out)
+	if err == nil || !strings.Contains(err.Error(), "decode result") {
+		t.Fatalf("error %v, want a decode error", err)
+	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
+		t.Errorf("a valid envelope with a mistyped result is not an *HTTPError: %v", err)
+	}
+}
+
+func TestCallRefusesOversizeResponse(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, `{"jsonrpc":"2.0","id":1,"result":"`+strings.Repeat("a", 2000)+`"}`)
+	}, WithMaxResponseBytes(1000))
+	err := c.Call(context.Background(), "m", nil, nil)
+	if !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("error %v, want ErrResponseTooLarge", err)
+	}
+}
+
+func TestResponseAtLimitIsRead(t *testing.T) {
+	body := `{"jsonrpc":"2.0","id":1,"result":"ok"}`
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, body)
+	}, WithMaxResponseBytes(int64(len(body))))
+	if err := c.Call(context.Background(), "m", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRedirectsAreNotFollowed(t *testing.T) {
+	var followed atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		followed.Store(true)
+		writeJSON(w, `{"jsonrpc":"2.0","id":1,"result":true}`)
+	}))
+	defer target.Close()
+
+	for _, withHTTPClient := range []bool{false, true} {
+		t.Run(fmt.Sprintf("WithHTTPClient=%v", withHTTPClient), func(t *testing.T) {
+			var opts []Option
+			if withHTTPClient {
+				opts = append(opts, WithHTTPClient(&http.Client{Timeout: time.Minute}))
+			}
+			c := server(t, func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.URL+"/json_rpc", http.StatusTemporaryRedirect)
+			}, opts...)
+			err := c.Call(context.Background(), "m", nil, nil)
+			var httpErr *HTTPError
+			if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusTemporaryRedirect {
+				t.Errorf("error %v, want an *HTTPError with status 307", err)
+			}
+			if followed.Load() {
+				t.Error("the redirect was followed")
+			}
+		})
+	}
+}
+
+func TestWithHTTPClientDoesNotModifyCallersClient(t *testing.T) {
+	hc := &http.Client{}
+	if _, err := New("http://127.0.0.1:1", WithHTTPClient(hc)); err != nil {
+		t.Fatal(err)
+	}
+	if hc.CheckRedirect != nil {
+		t.Error("WithHTTPClient set CheckRedirect on the caller's client")
+	}
+}
+
+func TestErrorsDoNotLeakEndpoint(t *testing.T) {
+	// A port nothing listens on: the dial fails, and net/http's error would
+	// normally quote the URL, credentials included.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	c, err := New("http://user:s3cr3t@" + addr + "/json_rpc?token=t0ken")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.Call(context.Background(), "m", nil, nil)
+	if err == nil {
+		t.Fatal("call to a closed port succeeded")
+	}
+	for _, secret := range []string{"s3cr3t", "t0ken"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("error %q leaks %q", err, secret)
+		}
+	}
+}
+
+func TestNewValidatesEndpoint(t *testing.T) {
+	for _, bad := range []string{"", "ftp://h/json_rpc", "127.0.0.1:5100", "http://", "http://user:s3cr3t@[::1/json_rpc"} {
+		_, err := New(bad)
+		if err == nil {
+			t.Errorf("New(%q) succeeded", bad)
+			continue
+		}
+		if strings.Contains(err.Error(), "s3cr3t") {
+			t.Errorf("New(%q) error %q leaks the password", bad, err)
+		}
+	}
+}
+
+func TestNewPath(t *testing.T) {
+	cases := map[string]string{
+		"http://h:1":              "http://h:1/json_rpc",
+		"http://h:1/":             "http://h:1/json_rpc",
+		"http://h:1/json_rpc":     "http://h:1/json_rpc",
+		"https://h/custom/rpc":    "https://h/custom/rpc",
+		" http://h:1/json_rpc#x ": "http://h:1/json_rpc",
+	}
+	for in, want := range cases {
+		c, err := New(in)
+		if err != nil {
+			t.Errorf("New(%q): %v", in, err)
+			continue
+		}
+		if c.endpoint != want {
+			t.Errorf("New(%q) endpoint %q, want %q", in, c.endpoint, want)
+		}
+	}
+}
+
+func TestDefaultTimeoutAppliesWithoutDeadline(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}, WithDefaultTimeout(50*time.Millisecond))
+	start := time.Now()
+	err := c.Call(context.Background(), "m", nil, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error %v, want context.DeadlineExceeded", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Error("the default timeout did not bound the call")
+	}
+}
+
+func TestCallerDeadlineIsNotShortened(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		writeJSON(w, `{"jsonrpc":"2.0","id":1,"result":true}`)
+	}, WithDefaultTimeout(20*time.Millisecond))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Call(ctx, "transactions.wait_result", nil, nil); err != nil {
+		t.Fatalf("a call within the caller's deadline failed: %v", err)
+	}
+}
+
+// listUtxos is a StreamFunc for a result shaped {"utxos":[...]} that keeps the
+// "n" of each element.
+func listUtxos(out *[]int) StreamFunc {
+	return func(dec *json.Decoder, open json.Delim) error {
+		if open != '{' {
+			return fmt.Errorf("result opens with %v", open)
+		}
+		for dec.More() {
+			key, err := jsonstream.ObjectKey(dec)
+			if err != nil {
+				return err
+			}
+			if key != "utxos" {
+				if err := jsonstream.SkipValue(dec); err != nil {
+					return err
+				}
+				continue
+			}
+			err = jsonstream.Array(dec, func(dec *json.Decoder) error {
+				var u struct {
+					N int `json:"n"`
+				}
+				if err := dec.Decode(&u); err != nil {
+					return err
+				}
+				*out = append(*out, u.N)
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+func TestCallStream(t *testing.T) {
+	cases := map[string]string{
+		"result first": `{"result":{"other":[1,{"a":2}],"utxos":[{"n":1},{"n":2,"x":{}}]},"jsonrpc":"2.0","id":1}`,
+		"result last":  `{"jsonrpc":"2.0","id":1,"extra":{"nested":[1,2]},"result":{"utxos":[{"n":1},{"n":2}]}}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := server(t, func(w http.ResponseWriter, r *http.Request) { writeJSON(w, body) })
+			var got []int
+			if err := c.CallStream(context.Background(), "stealth_utxos.list", nil, listUtxos(&got)); err != nil {
+				t.Fatal(err)
+			}
+			if fmt.Sprint(got) != "[1 2]" {
+				t.Errorf("got %v", got)
+			}
+		})
+	}
+}
+
+func TestCallStreamErrors(t *testing.T) {
+	cases := map[string]struct {
+		status int
+		body   string
+		check  func(t *testing.T, err error)
+	}{
+		"json-rpc error after null result": {200, `{"jsonrpc":"2.0","id":1,"result":null,"error":{"code":-32601,"message":"nope"}}`, func(t *testing.T, err error) {
+			var rpcErr *Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != -32601 {
+				t.Errorf("error %v, want *Error -32601", err)
+			}
+		}},
+		"json-rpc error first": {200, `{"error":{"code":1,"message":"m"},"jsonrpc":"2.0","id":1}`, func(t *testing.T, err error) {
+			var rpcErr *Error
+			if !errors.As(err, &rpcErr) {
+				t.Errorf("error %v, want *Error", err)
+			}
+		}},
+		"not json": {502, `<html>bad gateway</html>`, func(t *testing.T, err error) {
+			var httpErr *HTTPError
+			if !errors.As(err, &httpErr) || httpErr.StatusCode != 502 || !strings.Contains(httpErr.Body, "bad gateway") {
+				t.Errorf("error %v, want *HTTPError 502 with the body", err)
+			}
+		}},
+		"empty body": {200, ``, func(t *testing.T, err error) {
+			var httpErr *HTTPError
+			if !errors.As(err, &httpErr) {
+				t.Errorf("error %v, want *HTTPError", err)
+			}
+		}},
+		"no result": {200, `{"jsonrpc":"2.0","id":1}`, func(t *testing.T, err error) {
+			var httpErr *HTTPError
+			if !errors.As(err, &httpErr) {
+				t.Errorf("error %v, want *HTTPError", err)
+			}
+		}},
+		"scalar result": {200, `{"jsonrpc":"2.0","id":1,"result":5}`, func(t *testing.T, err error) {
+			if err == nil || !strings.Contains(err.Error(), "not an object or array") {
+				t.Errorf("error %v", err)
+			}
+		}},
+		"bad element": {200, `{"jsonrpc":"2.0","id":1,"result":{"utxos":[{"n":"x"}]}}`, func(t *testing.T, err error) {
+			if err == nil || !strings.Contains(err.Error(), "decode result") {
+				t.Errorf("error %v, want a decode error", err)
+			}
+		}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := server(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			var got []int
+			err := c.CallStream(context.Background(), "m", nil, listUtxos(&got))
+			if err == nil {
+				t.Fatal("no error")
+			}
+			tc.check(t, err)
+		})
+	}
+}
+
+func TestCallStreamTruncatedIsATransportError(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		// Promise more than is sent, so the client sees the body end early.
+		w.Header().Set("Content-Length", "1000")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"utxos":[{"n":1},`)
+	})
+	var got []int
+	err := c.CallStream(context.Background(), "m", nil, listUtxos(&got))
+	if err == nil {
+		t.Fatal("no error")
+	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
+		t.Errorf("a response cut short is reported as not JSON-RPC: %v", err)
+	}
+}
+
+func TestCallStreamHasNoByteLimit(t *testing.T) {
+	const n = 50_000
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		var b strings.Builder
+		b.WriteString(`{"jsonrpc":"2.0","id":1,"result":{"utxos":[`)
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, `{"n":%d}`, i)
+		}
+		b.WriteString(`]}}`)
+		writeJSON(w, b.String())
+	}, WithMaxResponseBytes(1024))
+	count := 0
+	err := c.CallStream(context.Background(), "m", nil, func(dec *json.Decoder, open json.Delim) error {
+		return jsonstream.ObjectMembers(dec, func(key string, dec *json.Decoder) error {
+			return jsonstream.Array(dec, func(dec *json.Decoder) error {
+				count++
+				return jsonstream.SkipValue(dec)
+			})
+		})
+	})
+	// ObjectMembers reads the closing '}' itself, which CallStream then also
+	// expects, so this StreamFunc breaks the contract and must be reported.
+	if err == nil {
+		t.Fatal("a StreamFunc that consumed the closing delimiter was not reported")
+	}
+
+	count = 0
+	err = c.CallStream(context.Background(), "m", nil, func(dec *json.Decoder, open json.Delim) error {
+		for dec.More() {
+			if _, err := jsonstream.ObjectKey(dec); err != nil {
+				return err
+			}
+			if err := jsonstream.Array(dec, func(dec *json.Decoder) error {
+				count++
+				return jsonstream.SkipValue(dec)
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != n {
+		t.Errorf("read %d elements, want %d", count, n)
+	}
+}
+
+func TestCallStreamDecodeErrorStops(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, `{"jsonrpc":"2.0","id":1,"result":{"utxos":[{"n":1}]}}`)
+	})
+	sentinel := errors.New("stop")
+	err := c.CallStream(context.Background(), "m", nil, func(*json.Decoder, json.Delim) error { return sentinel })
+	if !errors.Is(err, sentinel) {
+		t.Errorf("error %v, want the StreamFunc's error", err)
+	}
+}

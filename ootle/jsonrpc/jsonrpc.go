@@ -1,0 +1,429 @@
+// Package jsonrpc is the JSON-RPC 2.0 over HTTP transport shared by the Tari
+// Ootle daemon clients in this module (tari_ootle_walletd and
+// tari_validator_node). It sends one request per HTTP POST and is hardened for
+// talking to a daemon that may be reachable by others:
+//
+//   - Redirects are never followed: a 3xx is the answer, not a pointer to
+//     somewhere else to send the request (and, for 307/308, its body).
+//   - The endpoint URL never appears in an error: it may carry credentials
+//     (userinfo, a token in the query) that must not reach logs.
+//   - A response is read whole only up to a limit (DefaultMaxResponseBytes);
+//     past it the call fails with ErrResponseTooLarge rather than returning a
+//     truncated document. CallStream decodes an unbounded result one value at a
+//     time for methods whose answers others can make arbitrarily long.
+//   - A call whose context has no deadline gets DefaultTimeout, so a hung
+//     daemon cannot stall a caller that passed context.Background(). A deadline
+//     the caller sets is never shortened, so long-polling methods work.
+//
+// Errors are typed: a JSON-RPC error object from the daemon is an *Error, an
+// HTTP response that is not JSON-RPC is an *HTTPError, an oversize answer wraps
+// ErrResponseTooLarge, and anything else is a transport or decoding failure.
+package jsonrpc
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"time"
+	"unicode"
+
+	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle/internal/jsonstream"
+)
+
+const (
+	// DefaultTimeout bounds a call whose context has no deadline.
+	DefaultTimeout = 60 * time.Second
+
+	// DefaultMaxResponseBytes is the most a Call reads of one response.
+	DefaultMaxResponseBytes = 64 << 20
+
+	// DefaultPath is the path the Ootle daemons serve JSON-RPC on. New appends
+	// it to an endpoint given without a path.
+	DefaultPath = "/json_rpc"
+
+	// maxErrorBodyBytes is how much of a non-JSON-RPC response body an
+	// *HTTPError keeps.
+	maxErrorBodyBytes = 512
+)
+
+// ErrResponseTooLarge is wrapped into the error of a call whose response is
+// larger than the client's limit (see WithMaxResponseBytes).
+var ErrResponseTooLarge = errors.New("jsonrpc: response is larger than the client reads")
+
+// Error is a JSON-RPC error object returned by the daemon. Its presence means
+// the daemon received and refused (or failed) the call.
+type Error struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("daemon error %d: %s", e.Code, e.Message)
+}
+
+// HTTPError is returned when the daemon answers with something that is not a
+// JSON-RPC response, for example a 401 from an authenticating proxy or a 404
+// for a wrong path.
+type HTTPError struct {
+	StatusCode int
+	// Body is the start of the response body, with control characters removed.
+	Body string
+}
+
+func (e *HTTPError) Error() string {
+	if e.Body == "" {
+		return fmt.Sprintf("HTTP %d, response is not JSON-RPC", e.StatusCode)
+	}
+	return fmt.Sprintf("HTTP %d, response is not JSON-RPC: %q", e.StatusCode, e.Body)
+}
+
+// Client is a JSON-RPC client for one daemon endpoint. It is safe for concurrent
+// use and holds no per-call state.
+type Client struct {
+	endpoint         string
+	http             *http.Client
+	maxResponseBytes int64
+	defaultTimeout   time.Duration
+	nextID           atomic.Uint64
+}
+
+// Option configures a Client.
+type Option func(*Client)
+
+// WithHTTPClient makes the Client send requests with a copy of hc. The copy's
+// CheckRedirect is replaced so that redirects are still never followed; hc
+// itself is not modified.
+func WithHTTPClient(hc *http.Client) Option {
+	return func(c *Client) {
+		if hc == nil {
+			return
+		}
+		cp := *hc
+		cp.CheckRedirect = refuseRedirect
+		c.http = &cp
+	}
+}
+
+// WithMaxResponseBytes sets the most a Call reads of one response. n <= 0
+// restores DefaultMaxResponseBytes.
+func WithMaxResponseBytes(n int64) Option {
+	return func(c *Client) {
+		if n <= 0 {
+			n = DefaultMaxResponseBytes
+		}
+		c.maxResponseBytes = n
+	}
+}
+
+// WithDefaultTimeout sets the deadline given to calls whose context has none.
+// d <= 0 restores DefaultTimeout.
+func WithDefaultTimeout(d time.Duration) Option {
+	return func(c *Client) {
+		if d <= 0 {
+			d = DefaultTimeout
+		}
+		c.defaultTimeout = d
+	}
+}
+
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// New returns a Client for the JSON-RPC endpoint at rawURL, for example
+// "http://127.0.0.1:5100/json_rpc". An endpoint given without a path (or with
+// only "/") gets DefaultPath appended, so a daemon's base URL also works. The
+// scheme must be http or https.
+func New(rawURL string, opts ...Option) (*Client, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		// Not err: url.Parse quotes the input, which may hold credentials.
+		return nil, errors.New("jsonrpc: endpoint is not a valid URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, errors.New("jsonrpc: endpoint scheme must be http or https")
+	}
+	if u.Host == "" {
+		return nil, errors.New("jsonrpc: endpoint has no host")
+	}
+	if u.Path == "" || u.Path == "/" {
+		u.Path = DefaultPath
+	}
+	u.Fragment = ""
+	c := &Client{
+		endpoint:         u.String(),
+		http:             &http.Client{CheckRedirect: refuseRedirect},
+		maxResponseBytes: DefaultMaxResponseBytes,
+		defaultTimeout:   DefaultTimeout,
+	}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c, nil
+}
+
+// CallOption configures one call.
+type CallOption func(*callConfig)
+
+type callConfig struct {
+	token string
+}
+
+// WithBearerToken sends token as "Authorization: Bearer <token>". An empty
+// token sends no Authorization header.
+func WithBearerToken(token string) CallOption {
+	return func(cc *callConfig) { cc.token = token }
+}
+
+type request struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      uint64 `json:"id"`
+	Method  string `json:"method"`
+	Params  any    `json:"params"`
+}
+
+type response struct {
+	Result json.RawMessage `json:"result"`
+	Error  *Error          `json:"error"`
+}
+
+// Call sends method with params and decodes the result into result (skipped
+// when result is nil). params is marshalled with encoding/json; nil is sent as
+// JSON null, which the Ootle daemons accept for methods without parameters only
+// when they declare their params optional, so prefer struct{}{}.
+//
+// A nil error means the daemon returned a result. Otherwise the error wraps an
+// *Error (the daemon answered with a JSON-RPC error), an *HTTPError, or
+// ErrResponseTooLarge, or is a transport/decoding failure; the method name
+// prefixes the message.
+func (c *Client) Call(ctx context.Context, method string, params, result any, opts ...CallOption) error {
+	resp, cancel, err := c.post(ctx, method, params, opts)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	defer func() { _ = resp.Body.Close() }()
+
+	raw, err := readLimited(resp.Body, c.maxResponseBytes)
+	if err != nil {
+		return fmt.Errorf("%s: read response: %w", method, withoutURL(err))
+	}
+	var decoded response
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw))
+	}
+	if decoded.Error != nil {
+		return fmt.Errorf("%s: %w", method, decoded.Error)
+	}
+	if len(decoded.Result) == 0 {
+		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw))
+	}
+	if result != nil {
+		if err := json.Unmarshal(decoded.Result, result); err != nil {
+			return fmt.Errorf("%s: decode result: %w", method, err)
+		}
+	}
+	return nil
+}
+
+// StreamFunc decodes a streamed result. CallStream calls it with the decoder
+// just past the opening delimiter of the result: '{' for an object, '[' for an
+// array. It must read every member or element, stopping when dec.More()
+// reports false, and leave the closing delimiter, which CallStream reads (so
+// for an object, loop over ObjectKey and a value per key rather than calling a
+// helper that also reads the closing '}').
+type StreamFunc func(dec *json.Decoder, open json.Delim) error
+
+// CallStream sends method with params and decodes the response's result with
+// decodeResult as it arrives, instead of reading the whole response first. The
+// envelope's members may come in any order; an "error" member is returned as an
+// *Error, and a result that is not an object or array is refused.
+//
+// Unlike Call, CallStream applies no byte limit: what the caller keeps in
+// memory is decided by decodeResult, and the context bounds how long the daemon
+// may take to send the answer. Use it for results others can make arbitrarily
+// long, such as the list of every output an account has received.
+func (c *Client) CallStream(ctx context.Context, method string, params any, decodeResult StreamFunc, opts ...CallOption) error {
+	resp, cancel, err := c.post(ctx, method, params, opts)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	defer func() { _ = resp.Body.Close() }()
+
+	// Keep the start of the body so a response that is not JSON-RPC can be
+	// reported as an *HTTPError, as Call does.
+	head := &prefixRecorder{limit: maxErrorBodyBytes}
+	dec := json.NewDecoder(io.TeeReader(resp.Body, head))
+	// fail classifies a decoding failure: a document that is not a JSON-RPC
+	// response is an *HTTPError; a read that failed part way (a timeout, a
+	// dropped connection) is reported as itself.
+	fail := func(err error) error {
+		if isStructural(err) {
+			return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, head.buf.Bytes()))
+		}
+		return fmt.Errorf("%s: read response: %w", method, withoutURL(err))
+	}
+
+	if err := jsonstream.ExpectDelim(dec, '{'); err != nil {
+		return fail(err)
+	}
+	var (
+		sawResult bool
+		rpcErr    *Error
+	)
+	for dec.More() {
+		key, err := jsonstream.ObjectKey(dec)
+		if err != nil {
+			return fail(err)
+		}
+		switch key {
+		case "error":
+			if err := dec.Decode(&rpcErr); err != nil {
+				return fail(err)
+			}
+		case "result":
+			tok, err := dec.Token()
+			if err != nil {
+				return fail(err)
+			}
+			if tok == nil {
+				// A null result: whether an error member is present decides.
+				continue
+			}
+			open, ok := tok.(json.Delim)
+			if !ok || (open != '{' && open != '[') {
+				return fmt.Errorf("%s: decode result: result is %v, not an object or array", method, tok)
+			}
+			if err := decodeResult(dec, open); err != nil {
+				return fmt.Errorf("%s: decode result: %w", method, withoutURL(err))
+			}
+			closing := json.Delim('}')
+			if open == '[' {
+				closing = ']'
+			}
+			if err := jsonstream.ExpectDelim(dec, closing); err != nil {
+				return fmt.Errorf("%s: decode result: %w", method, withoutURL(err))
+			}
+			sawResult = true
+		default:
+			if err := jsonstream.SkipValue(dec); err != nil {
+				return fail(err)
+			}
+		}
+	}
+	if err := jsonstream.ExpectDelim(dec, '}'); err != nil {
+		return fail(err)
+	}
+	switch {
+	case rpcErr != nil:
+		return fmt.Errorf("%s: %w", method, rpcErr)
+	case !sawResult:
+		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, head.buf.Bytes()))
+	}
+	return nil
+}
+
+// isStructural reports whether err means the bytes read so far are not the
+// expected JSON, as opposed to the read itself failing.
+func isStructural(err error) bool {
+	var (
+		syntaxErr *json.SyntaxError
+		typeErr   *json.UnmarshalTypeError
+		tokenErr  *jsonstream.UnexpectedTokenError
+	)
+	return errors.Is(err, io.EOF) || errors.As(err, &syntaxErr) || errors.As(err, &typeErr) || errors.As(err, &tokenErr)
+}
+
+// post sends one request. On success the caller must close the response body
+// and then call the returned cancel func.
+func (c *Client) post(ctx context.Context, method string, params any, opts []CallOption) (*http.Response, context.CancelFunc, error) {
+	var cc callConfig
+	for _, opt := range opts {
+		opt(&cc)
+	}
+	body, err := json.Marshal(request{JSONRPC: "2.0", ID: c.nextID.Add(1), Method: method, Params: params})
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: encode request: %w", method, err)
+	}
+
+	cancel := context.CancelFunc(func() {})
+	if _, ok := ctx.Deadline(); !ok {
+		ctx, cancel = context.WithTimeout(ctx, c.defaultTimeout)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	if err != nil {
+		cancel()
+		return nil, nil, fmt.Errorf("%s: build request: %w", method, withoutURL(err))
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if cc.token != "" {
+		req.Header.Set("Authorization", "Bearer "+cc.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		cancel()
+		return nil, nil, fmt.Errorf("%s: %w", method, withoutURL(err))
+	}
+	return resp, cancel, nil
+}
+
+// withoutURL drops the request URL net/http puts in front of its errors
+// (`Post "http://...": dial tcp ...`): the endpoint may carry credentials.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
+}
+
+// readLimited reads all of r, failing with ErrResponseTooLarge rather than
+// returning a truncated body when r holds more than limit bytes.
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("%w (limit %d bytes)", ErrResponseTooLarge, limit)
+	}
+	return raw, nil
+}
+
+func httpError(status int, body []byte) *HTTPError {
+	if len(body) > maxErrorBodyBytes {
+		body = body[:maxErrorBodyBytes]
+	}
+	clean := strings.Map(func(r rune) rune {
+		if r == unicode.ReplacementChar || (unicode.IsControl(r) && r != ' ') {
+			return -1
+		}
+		return r
+	}, string(body))
+	return &HTTPError{StatusCode: status, Body: strings.TrimSpace(clean)}
+}
+
+// prefixRecorder keeps the first limit bytes written to it.
+type prefixRecorder struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (p *prefixRecorder) Write(b []byte) (int, error) {
+	if room := p.limit - p.buf.Len(); room > 0 {
+		if len(b) > room {
+			p.buf.Write(b[:room])
+		} else {
+			p.buf.Write(b)
+		}
+	}
+	return len(b), nil
+}
