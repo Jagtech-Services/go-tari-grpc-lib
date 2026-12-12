@@ -22,7 +22,7 @@
 syntax = "proto3";
 
 package tari.rpc;
-option go_package = "github.com/Jagtech-Services/go-tari-grpc-lib/tari_generated";
+option go_package = "github.com/Jagtech-Services/go-tari-grpc-lib/v3/tari_generated";
 
 import "types.proto";
 import "transaction.proto";
@@ -421,6 +421,9 @@ service Wallet {
   // The PrepareWithdrawMultisigTransaction RPC constructs a transaction that spends a previously created multisig UTXO.
   // The caller must supply a valid UTXO commitment and a complete set of Schnorr signatures from all multisig participants.
   // The unsigned transaction is returned as JSON and can be submitted once fully signed.
+  // The multisig UTXO stays locked under the returned `tx_id`, across restarts, until the signed transaction is
+  // submitted or `CancelTransaction(tx_id)` releases it. Releasing it does not revoke a copy that was already signed:
+  // only spending the UTXO does.
   //
   // ### Request Parameters:
   //
@@ -502,7 +505,9 @@ service Wallet {
   //
   // The BroadcastSignedOneSidedTransaction RPC takes a fully signed one-sided transaction prepared offline
   // and broadcasts it to the network for inclusion in the blockchain.
-  // The transaction must be a valid JSON string representation of a SignedOneSidedTransactionResult.
+  // The transaction must be a valid JSON string representation of a signed result file as the offline signer wrote
+  // it: a SignedOneSidedTransactionResult (also the form of a signed multisig withdraw) or a
+  // SignedOneSidedDepositMultisigTransactionResult.
   //
   // ### Request Parameters:
   //
@@ -1236,6 +1241,8 @@ service Wallet {
   // The `CancelTransaction` call allows a transaction to be cancelled by its unique transaction ID (TxId).
   // If the cancellation is successful, the response will indicate success. Otherwise, the response will
   // contain a failure message with the reason for the failure.
+  // It also releases the inputs locked by a transaction prepared for offline signing that has not been submitted.
+  // That does not revoke a copy that was already signed: only spending its inputs does.
   //
   // ### Request Parameters:
   //
@@ -1958,12 +1965,16 @@ message PrepareDepositMultisigTransactionRequest {
   uint64 party_number = 2;
   repeated bytes public_keys = 3;
   bytes recipient_address = 4;
+  // Hours the offline signer accepts the prepared payload for. 0 uses the default of 24 hours.
+  uint64 payload_expiry_hours = 5;
 }
 
 message PrepareWithdrawMultisigTransactionRequest {
   string utxo_commitment = 1;
   repeated bytes signatures = 2;
   bytes recipient_address = 3;
+  // Hours the offline signer accepts the prepared payload for. 0 uses the default of 24 hours.
+  uint64 payload_expiry_hours = 4;
 }
 
 message PrepareDepositMultisigTransactionResponse {
@@ -1982,6 +1993,8 @@ message PrepareWithdrawMultisigTransactionResponse {
 // A request to preapre a one sided transaction for offline signing
 message PrepareOneSidedTransactionForSigningRequest {
   PaymentRecipient recipient = 1;
+  // Hours the offline signer accepts the prepared payload for. 0 uses the default of 24 hours.
+  uint64 payload_expiry_hours = 2;
 }
 
 message PrepareOneSidedTransactionForSigningResponse {
@@ -2135,6 +2148,8 @@ message GetTransactionInfoResponse {
 
 message TransactionInfo {
   uint64 tx_id = 1;
+  // For inbound transactions recovered from the chain this is the sender address written in the output's memo by the
+  // sender; see source_address_claimed.
   bytes source_address = 2;
   bytes dest_address = 3;
   TransactionStatus status = 4;
@@ -2158,6 +2173,9 @@ message TransactionInfo {
   // The highest lock height among all outputs (max of maturity and script_lock_height).
   // Outputs cannot be spent until this height is reached.
   uint64 lock_height = 21;
+  // True when source_address came from a memo written by the sender (an output recovered via Diffie-Hellman, or an
+  // external import). It is not authenticated: any sender can put any address there. Do not attribute funds by it.
+  bool source_address_claimed = 22;
 }
 
 enum TransactionDirection {
