@@ -1,0 +1,134 @@
+package validatornode
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"strings"
+	"testing"
+)
+
+// declDocs returns the doc comments of the package's non-test declarations by
+// name ("Type.Method" for methods); a grouped const or var gets its group's
+// doc followed by its own.
+func declDocs(t *testing.T) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	docs := map[string]string{}
+	text := func(cgs ...*ast.CommentGroup) string {
+		var b strings.Builder
+		for _, cg := range cgs {
+			if cg != nil {
+				b.WriteString(cg.Text())
+			}
+		}
+		return b.String()
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range f.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				key := d.Name.Name
+				if d.Recv != nil && len(d.Recv.List) == 1 {
+					recv := d.Recv.List[0].Type
+					if star, ok := recv.(*ast.StarExpr); ok {
+						recv = star.X
+					}
+					if id, ok := recv.(*ast.Ident); ok {
+						key = id.Name + "." + key
+					}
+				}
+				docs[key] = text(d.Doc)
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch s := spec.(type) {
+					case *ast.TypeSpec:
+						docs[s.Name.Name] = text(d.Doc, s.Doc)
+					case *ast.ValueSpec:
+						for _, n := range s.Names {
+							docs[n.Name] = text(d.Doc, s.Doc)
+						}
+					}
+				}
+			}
+		}
+	}
+	return docs
+}
+
+// flat collapses every run of whitespace to one space.
+func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// TestDocs_SafetyGuidance pins the guidance that review findings added to the
+// documentation, where the fix is the documentation itself, and keeps the
+// claims they removed from coming back.
+func TestDocs_SafetyGuidance(t *testing.T) {
+	docs := declDocs(t)
+	for _, tc := range []struct {
+		finding, decl string
+		phrases       []string
+	}{
+		// An Abort, or no result, does not settle a submission until the
+		// network's epoch is more than 3 past max_epoch: a COMMIT can
+		// finalize up to two epochs past it, and a node can still serve an
+		// earlier attempt's Abort.
+		{"R2-NODES-3", "ErrAmbiguousSubmit", []string{
+			"Neither it nor OutcomeRejected (an Abort) settles the submission until the network's current epoch is more than 3 epochs past the transaction's max_epoch",
+			"TRANSACTION_EXPIRY_GRACE_EPOCHS",
+			"finalize as COMMIT up to two epochs past its max_epoch",
+			"OutcomeRejected can be stale while a new attempt is under way",
+			"An indexer can keep answering a cached Abort",
+			"Until the transaction has an accepted Outcome (OutcomeAccepted or OutcomeOnlyFeeAccepted) or the network's epoch is more than 3 past its max_epoch, a replacement must spend the same inputs",
+		}},
+		{"R2-NODES-3", "OutcomeRejected", []string{
+			"This is not final until the network's current epoch is more than 3 epochs past the transaction's max_epoch",
+			"TRANSACTION_EXPIRY_GRACE_EPOCHS",
+			"finalize as COMMIT up to two epochs past its max_epoch",
+			"Rejected can be stale while a new attempt is under way",
+			"a replacement must spend the same inputs",
+		}},
+		// The drift check fingerprints the submission path, not only where
+		// the mempool validates.
+		{"R2-DRIFT-3", "submitOutcomeUnknown", []string{"testdata/upstream-submit-fingerprints.txt", "propagation and the hand-over to consensus", "keep it complete"}},
+	} {
+		text, ok := docs[tc.decl]
+		if !ok {
+			t.Errorf("%s: no declaration %s", tc.finding, tc.decl)
+			continue
+		}
+		for _, phrase := range tc.phrases {
+			if !strings.Contains(flat(text), flat(phrase)) {
+				t.Errorf("%s: the doc of %s no longer says %q", tc.finding, tc.decl, phrase)
+			}
+		}
+	}
+
+	// Claims review findings removed because they are false.
+	for _, tc := range []struct{ finding, phrase string }{
+		// Past max_epoch a COMMIT can still finalize (R2-NODES-3).
+		{"R2-NODES-3", "before the transaction's max_epoch has passed"},
+		{"R2-NODES-3", "until the network's epoch is past max_epoch"},
+		// The drift check is not limited to where the mempool validates
+		// (R2-DRIFT-3).
+		{"R2-DRIFT-3", "where the mempool validates a transaction"},
+	} {
+		for decl, text := range docs {
+			if strings.Contains(flat(text), flat(tc.phrase)) {
+				t.Errorf("%s: the doc of %s says %q again", tc.finding, decl, tc.phrase)
+			}
+		}
+	}
+}

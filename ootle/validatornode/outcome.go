@@ -25,9 +25,16 @@ const (
 	OutcomeOnlyFeeAccepted OutcomeKind = "OnlyFeeAccepted"
 	// OutcomeRejected: the transaction was aborted and nothing of it was
 	// committed (upstream Reject). Outcome.Reason says why. This is not final
-	// before the transaction's max_epoch has passed: consensus sequences an
-	// aborted transaction again when it is resubmitted, and it may then
-	// commit (crates/consensus/src/hotstuff/on_receive_new_transaction.rs).
+	// until the network's current epoch is more than 3 epochs past the
+	// transaction's max_epoch (upstream's TRANSACTION_EXPIRY_GRACE_EPOCHS):
+	// consensus sequences an aborted transaction again when it is
+	// resubmitted, up to its max_epoch
+	// (crates/consensus/src/hotstuff/on_receive_new_transaction.rs), and it
+	// can then finalize as COMMIT up to two epochs past its max_epoch. A node
+	// whose shard group has not yet sequenced the new attempt still answers
+	// the earlier attempt's Abort, so Rejected can be stale while a new
+	// attempt is under way. Until then a replacement must spend the same
+	// inputs (see ErrAmbiguousSubmit).
 	OutcomeRejected OutcomeKind = "Rejected"
 )
 

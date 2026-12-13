@@ -88,10 +88,22 @@ var ErrInvalidResponse = errors.New("validatornode: invalid response")
 // the indexer), read through GetTransactionResultResponse.Outcome, since a
 // Commit decision includes a fee-only acceptance whose instructions had no
 // effect. CodeNotFound there means only that this node has no finalized
-// result yet. OutcomeRejected (an Abort) does not settle the submission before
-// the transaction's max_epoch has passed: consensus sequences an aborted id
-// again when it is resubmitted, so until the network's epoch is past max_epoch
-// a replacement must spend the same inputs.
+// result yet. Neither it nor OutcomeRejected (an Abort) settles the submission
+// until the network's current epoch is more than 3 epochs past the
+// transaction's max_epoch (upstream's TRANSACTION_EXPIRY_GRACE_EPOCHS,
+// crates/wallet/sdk/src/apis/transaction.rs). Consensus sequences an aborted
+// id again when it is resubmitted, up to its max_epoch; a shard group that
+// prepared it by then waits an epoch longer for the others, so it can still
+// finalize as COMMIT up to two epochs past its max_epoch
+// (LOCAL_PREPARED_GRACE_EPOCHS,
+// crates/storage/src/consensus_models/transaction_pool.rs). A node keeps
+// answering an earlier attempt's Abort until its shard group sequences the new
+// attempt, so OutcomeRejected can be stale while a new attempt is under way.
+// An indexer can keep answering a cached Abort even after a later attempt
+// committed: confirm an Abort with a validator node. Until the transaction
+// has an accepted Outcome (OutcomeAccepted or OutcomeOnlyFeeAccepted) or the
+// network's epoch is more than 3 past its max_epoch, a replacement must spend
+// the same inputs.
 //
 // Resending the same transaction cannot spend twice (its id does not change),
 // but its answer says nothing about the first submission: a node that has
@@ -265,9 +277,15 @@ var refusedBeforeForwarding = map[int]bool{
 // undecodable answer (including the node's HTTP 200 web-UI page for a wrong
 // path, although that one submits nothing), CodeInternalError ("Mempool
 // error", which the mempool can raise after propagating the transaction) and
-// any other code. TestUpstreamDrift fails when upstream changes
-// submit_transaction, is_transaction_validator_error or where the mempool
-// validates a transaction, on which this classification rests.
+// any other code. The drift check fingerprints the upstream code this
+// classification rests on (submitPathCode in the package's tests, recorded in
+// testdata/upstream-submit-fingerprints.txt): submit_transaction's mapping of
+// mempool errors to codes, the mempool's error type and its #[from]
+// conversions, and each function a local submission passes through in the
+// mempool service, validation, propagation and the hand-over to consensus
+// included. A change to any of it fails the check until this classification
+// has been reviewed again; code outside that list is not covered, so keep it
+// complete.
 func submitOutcomeUnknown(err error) bool {
 	if errors.Is(err, jsonrpc.ErrNotSent) {
 		return false
