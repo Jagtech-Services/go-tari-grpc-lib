@@ -12,7 +12,11 @@ import "errors"
 // the outcome against that daemon; test for this one to cover all three.
 //
 // Never build a replacement transaction (new inputs, a new nonce) until the
-// first one is known to have failed: both could finalize and pay twice.
+// first one is known to have failed: both could finalize and pay twice. An
+// aborted transaction is known to have failed only once the network's epoch
+// is past its max_epoch: until then, consensus sequences it again whenever it
+// is resubmitted, and it may commit. A replacement built earlier must spend
+// the same inputs, so that at most one of the two can commit.
 var ErrAmbiguousSubmit = errors.New("ootle: the transaction may have been submitted; look it up before replacing it")
 
 // IsAmbiguousSubmit reports whether err wraps ErrAmbiguousSubmit.

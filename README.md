@@ -49,7 +49,7 @@ All three clients behave the same way, because taripay-gateway moves real funds 
 - **Fail closed.** A transport error, a non-2xx answer, a timeout, or a truncated, oversized or malformed answer is an error. It is never read as "not found", "empty" or a final status. Required fields that are missing or null fail decoding instead of being zero-filled.
 - **Ambiguous submissions.** Every error after which a transaction may have been submitted wraps `ootle.ErrAmbiguousSubmit`, together with the client's own `ErrAmbiguousSubmit`. Only errors that are provably pre-submission are left unwrapped: a refusal raised before the handler submits, or `jsonrpc.ErrNotSent`, meaning the request never left the client. Never build a replacement transaction for an ambiguous one until it is known to have failed. Each client's `ErrAmbiguousSubmit` doc says how to settle the outcome.
 - **No secrets in errors.** Errors never contain the endpoint URL, its credentials, an API key or a token. Server-supplied text such as proxy error pages or daemon messages has them redacted.
-- **No redirects** are followed. Responses are size-capped, except for the streamed lists, which have no fixed bound. Calls without a context deadline get a default timeout.
+- **No redirects** are followed. Responses are size-capped, except for the streamed lists, whose length has no fixed bound (each entry is still capped). Calls without a context deadline get a default timeout.
 
 ### Watching for payments (walletd)
 
@@ -62,10 +62,13 @@ w, err := walletd.New("http://127.0.0.1:5100", // the daemon's json_rpc_address 
 xtr, _ := ootle.ParseResourceAddress(ootle.NativeTariResourceAddress)
 paid, err := w.ListStealthUTXOs(ctx, walletd.StealthUTXOsListRequest{ResourceAddress: xtr},
 	func(u *walletd.UTXO) bool {
-		// CreditProblem refuses burnt, frozen and wrong-resource outputs, and
-		// outputs the payer could still spend. The destination tag is chosen
-		// by the payer.
-		return u.CreditProblem(ootle.NativeTariResourceAddress) == "" &&
+		// CreditProblem refuses burnt, frozen, Invalid, Spent and
+		// wrong-resource outputs, and outputs the payer could still spend.
+		// Credit an output the first time it is seen on chain with no
+		// problem; one first seen Spent or Invalid needs manual review. The
+		// destination tag is chosen by the payer.
+		return u.IsOnChain &&
+			u.CreditProblem(ootle.NativeTariResourceAddress) == "" &&
 			bytes.Equal(u.DestinationTag(), orderTag)
 	})
 if err != nil {
@@ -73,7 +76,7 @@ if err != nil {
 }
 ```
 
-`ListStealthUTXOs` decodes the list as it streams in and keeps only the outputs `keep` accepts. Anyone can grow an account's output list by sending it dust, so no response cap is applied. Bound the call with `ctx` instead.
+`ListStealthUTXOs` decodes the list as it streams in and keeps only the outputs `keep` accepts. Anyone can grow an account's output list by sending it dust, so the list as a whole has no size cap. Each output is still held to `WithMaxResponseBytes` (64 MiB by default) and nesting depth is limited. Bound how long the call may take with `ctx`.
 
 ### Sending (walletd)
 
@@ -82,8 +85,14 @@ resp, err := w.StealthTransfer(ctx, req)
 switch {
 case err == nil:
 	outcome, err := w.WaitTransactionOutcome(ctx, resp.TransactionID, 2*time.Minute)
-	// outcome.IsFinal() == false (or err != nil) means not settled yet: wait again later.
+	if err != nil || !outcome.IsFinal() {
+		// Not settled yet: wait again later.
+		return
+	}
 	// outcome.Kind tells Accepted from OnlyFeeAccepted, Rejected and InvalidTransaction.
+	// InvalidTransaction (Expired() or not) is the wallet giving up, not proof that the
+	// transfer cannot commit: settle it (balance, output status, an indexer's final
+	// result, or max_epoch passing) before paying again. See walletd.OutcomeInvalidTransaction.
 case ootle.IsAmbiguousSubmit(err):
 	// The transfer may exist. Record it for reconciliation; do not send a replacement.
 case errors.Is(err, jsonrpc.ErrNotSent):
@@ -93,7 +102,7 @@ default:
 }
 ```
 
-`StealthTransfer` validates the request locally against the daemon's own rules before sending. Those rules cover the network, memo and destination-tag limits, and the output count. It sends at most 15 blinded outputs when a change output is possible.
+`StealthTransfer` validates the request locally against the daemon's own rules before sending. Those rules cover the network, memo and destination-tag limits, and the output count. It refuses more than 16 blinded outputs, but it cannot know whether the daemon will add a change output, which also counts toward 16. A transfer of 16 blinded outputs that needs change fails only after it was sent. The daemon answers 500, which is reported as an ambiguous error although nothing was submitted. Send at most 15 unless you know there will be no change.
 
 ### Indexer and validator node
 
@@ -101,8 +110,8 @@ default:
 
 Each client keeps one transaction state local to itself, and neither treats it as final:
 
-- **Indexer:** `Rejected` is only that indexer's local record. Only a `Finalized` answer settles a submission.
-- **Validator node:** a `Commit` decision includes fee-only commits. Use `GetTransactionResultResponse.Outcome()`.
+- **Indexer:** `Rejected` is only that indexer's local record. Only a `Finalized` Commit settles a submission, and only as far as its execution result says (a Commit can be fee-only). A `Finalized` Abort is final only once the network's epoch is past the transaction's `max_epoch`: until then a resubmission is sequenced again and may commit, so a replacement must spend the same inputs. The indexer may also keep answering a cached Abort after a later attempt committed, so confirm an Abort with a validator node once `max_epoch` has passed.
+- **Validator node:** a `Commit` decision includes fee-only commits, and an `Abort` is not final before the transaction's `max_epoch` has passed. Use `GetTransactionResultResponse.Outcome()`.
 
 ### Current limitations
 
@@ -113,11 +122,15 @@ Each client keeps one transaction state local to itself, and neither treats it a
 
 ## Upstream drift
 
-Every Go type that mirrors a tari-ootle Rust type ends its doc comment with `Upstream: <path>#<RustType>`. Its fingerprint is recorded in the package's `testdata/upstream-fingerprints.txt`. Each package's `TestUpstreamDrift` compares the following against a tari-ootle checkout:
+Every Go type that mirrors a tari-ootle Rust type ends its doc comment with `Upstream: <path>#<RustType>`. Its fingerprint is recorded in the package's `testdata/upstream-fingerprints.txt`. The JSON form of a type often depends on code outside its definition: hand-written serde impls, serde helper modules, macros, field types that no Go type mirrors. Each package's `drift_test.go` lists that code as `drift.Dep`s, and their fingerprints are recorded in the same file. Each package's `TestUpstreamDrift` compares the following against a tari-ootle checkout:
 
-- the mirrored types: JSON field names, enum variants and fingerprints;
-- the method and route tables against the daemons' dispatchers and routers;
-- protocol constants: network bytes, HRPs, memo limits, hash domains and error codes.
+- The mirrored types: JSON field names, enum variants and fingerprints. A type defined twice upstream fails the check.
+- The listed serde code, by fingerprint. A mirrored type that does not derive serde, or that names a serde helper, fails the check until that code is listed.
+- The method and route tables against the daemons' dispatchers and routers.
+- Protocol constants: network bytes, HRPs, memo limits and hash domains.
+- The application error codes of walletd and the validator node. For walletd this also covers the fingerprints of the handlers that `preSubmitCodes` was reviewed against. The indexer's HTTP statuses are not compared.
+
+A fingerprint covers only the code it names. Code that the named code calls in turn is covered only where it is listed too, for example a `Display` impl that a `Serialize` impl uses.
 
 ```
 scripts/check-ootle-drift.sh [tari-ootle-tag]   # default: latest release; exit 1 = drift
@@ -128,8 +141,9 @@ When the check reports drift:
 
 1. Review the upstream change.
 2. Update the Go types and their tests.
-3. Bump `ootle.UpstreamVersion` and `ootle.UpstreamCommit`.
-4. Re-record the fingerprints with `OOTLE_DRIFT_UPDATE=1 scripts/check-ootle-drift.sh <tag>`. Never re-record just to make a failing check pass.
+3. For each walletd handler reported, review walletd's method table (permissions, `Submits`), `preSubmitCodes` and the finalizing methods against it. For the validator node, review `submitOutcomeUnknown` against `submit_transaction`.
+4. Bump `ootle.UpstreamVersion` and `ootle.UpstreamCommit`.
+5. Re-record the fingerprints with `OOTLE_DRIFT_UPDATE=1 scripts/check-ootle-drift.sh <tag>`. Never re-record just to make a failing check pass.
 
 `.github/workflows/upstream-drift.yml` runs both drift checks every Monday and on demand.
 
@@ -140,7 +154,7 @@ A port that only renames calls can change behaviour, because these clients are s
 - `ootle.ParseAddress` does not trim whitespace. It also refuses keys that are not canonical, non-identity Ristretto points, so test fixtures built from patterned bytes (`0x01..0x20`) must be regenerated with real keys.
 - `ootle.SameResource` is false when either side is not a valid resource address. There is no textual fallback.
 - `Address.Network()` returns `ootle.Network`, not a string. walletd's unauthorized error is code `401`.
-- Burnt outputs are never creditable (`UTXO.CreditProblem`). A transaction status is decided from status and result together (`Outcome`), so a fee-only commit is not a success.
+- Burnt, Invalid and Spent outputs, and outputs whose status the package does not know, are never creditable (`UTXO.CreditProblem`). An output the wallet marks Invalid can carry the payer's own key with the right value and memo. A transaction status is decided from status and result together (`Outcome`), so a fee-only commit is not a success.
 - walletd appends `/json_rpc` only to a URL with no path. Behind a path-prefixed proxy, pass the full `.../json_rpc` URL.
 
 See the "Migrating from a hand-written client" section of `go doc ./ootle/walletd` for the rest.
