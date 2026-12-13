@@ -12,20 +12,14 @@ import (
 	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle/internal/drift"
 )
 
-// TestUpstreamDrift compares this package with a tari-ootle checkout (run
+// TestUpstreamDrift compares this package with a tari-ootle checkout named by
+// OOTLE_UPSTREAM_SRC (skipped when it is not set; run
 // scripts/check-ootle-drift.sh). It checks every type with an Upstream marker
 // (see package drift) and the constants and rules that live outside type
 // definitions: network bytes, names and HRPs, memo and destination tag
 // limits, the account component address derivation, the identifier prefixes,
 // the native Tari resource and unit, and the address codec.
-//
-// Without a checkout it only checks that the recorded fingerprints cover
-// exactly the marked types, then skips. (With one, CheckPackage checks that
-// too, or records the fingerprints under OOTLE_DRIFT_UPDATE=1.)
 func TestUpstreamDrift(t *testing.T) {
-	if os.Getenv(drift.EnvSource) == "" {
-		drift.CheckFingerprintFile(t, ".")
-	}
 	src := drift.Source(t)
 	drift.CheckPackage(t, src, ".")
 
@@ -41,6 +35,12 @@ func TestUpstreamDrift(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUpstreamFingerprintsRecorded checks, without a tari-ootle checkout, that
+// the recorded fingerprints cover exactly the marked types.
+func TestUpstreamFingerprintsRecorded(t *testing.T) {
+	drift.CheckFingerprintFile(t, ".")
 }
 
 // upstreamCheck compares values this package hard-codes (have) with what the

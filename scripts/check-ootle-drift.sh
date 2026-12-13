@@ -91,17 +91,21 @@ set +e
 OOTLE_UPSTREAM_SRC="$SRC" go test -count=1 -v -run 'TestUpstreamDrift' ./ootle/... >"$LOG" 2>&1
 STATUS=$?
 set -e
-grep -vE '^(=== (RUN|PAUSE|CONT)|ok |\?|PASS$|testing: warning: no tests to run)' "$LOG" || true
+# Each package's results end with its "ok <package>" or "FAIL <package>" line;
+# packages without a drift test ("[no tests to run]") are left out.
+grep -vE '^(=== (RUN|PAUSE|CONT)|\?|PASS$|testing: warning: no tests to run)|\[no tests to run\]$' "$LOG" || true
 RAN="$(grep -cE '^--- (PASS|FAIL): TestUpstreamDrift' "$LOG" || true)"
 SKIPPED="$(grep -cE '^--- SKIP: TestUpstreamDrift' "$LOG" || true)"
 BROKEN="$(grep -cE '\[(setup|build) failed\]' "$LOG" || true)"
 rm -f "$LOG"
+# Every package that records fingerprints must have run its drift test.
+EXPECTED="$(find ootle -path '*/testdata/upstream-fingerprints.txt' | wc -l | tr -d ' ')"
 if [ "$BROKEN" -gt 0 ]; then
   echo "error: this library does not build; fix that before checking for drift" >&2
   exit 2
 fi
-if [ "$STATUS" -eq 0 ] && { [ "$RAN" -eq 0 ] || [ "$SKIPPED" -gt 0 ]; }; then
-  echo "error: no drift test ran ($RAN ran, $SKIPPED skipped); nothing was compared" >&2
+if [ "$STATUS" -eq 0 ] && { [ "$RAN" -lt "$EXPECTED" ] || [ "$RAN" -eq 0 ] || [ "$SKIPPED" -gt 0 ]; }; then
+  echo "error: $RAN drift tests ran and $SKIPPED skipped, but $EXPECTED packages record fingerprints; not everything was compared" >&2
   exit 2
 fi
 
