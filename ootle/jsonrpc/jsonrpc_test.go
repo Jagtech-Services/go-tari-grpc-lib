@@ -675,3 +675,88 @@ func TestUnknownTransportIsNeverNotSent(t *testing.T) {
 		t.Fatalf("err = %v; want a failure that does not wrap ErrNotSent", err)
 	}
 }
+
+// TestEchoedCredentialsAreRedacted: a server (a proxy's error page, a
+// debugging endpoint) that echoes the request must not get the call's
+// credentials into an error, which callers log.
+func TestEchoedCredentialsAreRedacted(t *testing.T) {
+	const (
+		token = "tw_bearer-token-0123456789"
+		pass  = "url-passw0rd"
+		query = "query-t0ken-value"
+		path  = "path-secret-segment"
+	)
+	secrets := []string{token, pass, query, path}
+	// echo is what an echoing server sends back: the request's credentials.
+	echo := func(r *http.Request) string {
+		return r.Header.Get("Authorization") + " " + r.URL.String()
+	}
+	// echoSplit also splits the token with a control character, which the
+	// *HTTPError body drops: the token must be found after that too.
+	echoSplit := func(r *http.Request) string {
+		auth := r.Header.Get("Authorization")
+		return echo(r) + " " + auth[:12] + "\x00" + auth[12:]
+	}
+	cases := map[string]func(w http.ResponseWriter, r *http.Request){
+		"html page": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, "<html>denied: "+echoSplit(r)+"</html>")
+		},
+		"secret across the cut": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, strings.Repeat("x", maxErrorBodyBytes-5)+token+strings.Repeat("y", 1000))
+		},
+		"json-rpc error": func(w http.ResponseWriter, r *http.Request) {
+			msg, _ := json.Marshal("bad token " + echo(r))
+			writeJSON(w, `{"jsonrpc":"2.0","id":1,"error":{"code":401,"message":`+string(msg)+`,"data":{"seen":`+string(msg)+`}}}`)
+		},
+		"json-rpc error, data left invalid": func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, `{"jsonrpc":"2.0","id":1,"error":{"code":401,"message":"m","data":{"`+pass+`":1}}}`)
+		},
+	}
+	for name, h := range cases {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%v", name, stream), func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(h))
+				t.Cleanup(srv.Close)
+				u := strings.Replace(srv.URL, "http://", "http://user:"+pass+"@", 1) + "/" + path + "/json_rpc?key=" + query
+				c, err := New(u)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stream {
+					var got []int
+					err = c.CallStream(context.Background(), "m", nil, listUtxos(&got), WithBearerToken(token))
+				} else {
+					err = c.Call(context.Background(), "m", nil, nil, WithBearerToken(token))
+				}
+				if err == nil {
+					t.Fatal("no error")
+				}
+				text := err.Error()
+				var rpcErr *Error
+				if errors.As(err, &rpcErr) {
+					text += " " + string(rpcErr.Data)
+					if len(rpcErr.Data) > 0 && !json.Valid(rpcErr.Data) {
+						t.Errorf("Data %q is not JSON", rpcErr.Data)
+					}
+				}
+				var httpErr *HTTPError
+				if errors.As(err, &httpErr) && len(httpErr.Body) > maxErrorBodyBytes {
+					t.Errorf("body is %d bytes", len(httpErr.Body))
+				}
+				for _, s := range secrets {
+					// Any 8-byte piece of a secret counts as a leak.
+					for i := 0; i+8 <= len(s); i++ {
+						if strings.Contains(text, s[i:i+8]) {
+							t.Fatalf("error leaks %q (piece of %q): %s", s[i:i+8], s, text)
+						}
+					}
+				}
+				if !strings.Contains(text, "[reda") { // the cut may shorten it
+					t.Errorf("error %q shows no redaction", text)
+				}
+			})
+		}
+	}
+}

@@ -39,6 +39,7 @@ import (
 	"unicode"
 
 	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle/internal/jsonstream"
+	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle/internal/redact"
 )
 
 const (
@@ -74,7 +75,10 @@ var ErrResponseTooLarge = errors.New("jsonrpc: response is larger than the clien
 var ErrNotSent = errors.New("request was not sent")
 
 // Error is a JSON-RPC error object returned by the daemon. Its presence means
-// the daemon received and refused (or failed) the call.
+// the daemon received and refused (or failed) the call. The call's credentials
+// are replaced by "[redacted]" in Message and Data, as in HTTPError.Body (Data
+// becomes the JSON string "[redacted]" if replacing them would leave it
+// invalid).
 type Error struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
@@ -99,7 +103,10 @@ func ErrorCode(err error) (code int, ok bool) {
 // for a wrong path.
 type HTTPError struct {
 	StatusCode int
-	// Body is the start of the response body, with control characters removed.
+	// Body is the start of the response body, with control characters removed
+	// and the call's credentials (its bearer token, and the endpoint's
+	// userinfo, path and query) replaced by "[redacted]": a proxy's error page
+	// may echo the request.
 	Body string
 }
 
@@ -118,6 +125,8 @@ type Client struct {
 	maxResponseBytes int64
 	defaultTimeout   time.Duration
 	nextID           atomic.Uint64
+	// secrets are the endpoint's credentials, scrubbed from server text.
+	secrets *redact.Secrets
 }
 
 // Option configures a Client.
@@ -186,6 +195,7 @@ func New(rawURL string, opts ...Option) (*Client, error) {
 		http:             &http.Client{CheckRedirect: refuseRedirect},
 		maxResponseBytes: DefaultMaxResponseBytes,
 		defaultTimeout:   DefaultTimeout,
+		secrets:          redact.FromURL(u),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -198,6 +208,23 @@ type CallOption func(*callConfig)
 
 type callConfig struct {
 	token string
+}
+
+func newCallConfig(opts []CallOption) callConfig {
+	var cc callConfig
+	for _, opt := range opts {
+		opt(&cc)
+	}
+	return cc
+}
+
+// secretsFor returns the credentials a call sends: the endpoint's and its
+// bearer token.
+func (c *Client) secretsFor(cc callConfig) *redact.Secrets {
+	if cc.token == "" {
+		return c.secrets
+	}
+	return c.secrets.With(cc.token)
 }
 
 // WithBearerToken sends token as "Authorization: Bearer <token>". An empty
@@ -228,10 +255,12 @@ type response struct {
 // ErrResponseTooLarge, or is a transport/decoding failure; the method name
 // prefixes the message.
 func (c *Client) Call(ctx context.Context, method string, params, result any, opts ...CallOption) error {
-	resp, cancel, err := c.post(ctx, method, params, opts)
+	cc := newCallConfig(opts)
+	resp, cancel, err := c.post(ctx, method, params, cc)
 	if err != nil {
 		return err
 	}
+	secrets := c.secretsFor(cc)
 	defer cancel()
 	defer func() { _ = resp.Body.Close() }()
 
@@ -241,13 +270,13 @@ func (c *Client) Call(ctx context.Context, method string, params, result any, op
 	}
 	var decoded response
 	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw))
+		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw, secrets))
 	}
 	if decoded.Error != nil {
-		return fmt.Errorf("%s: %w", method, decoded.Error)
+		return fmt.Errorf("%s: %w", method, decoded.Error.scrubbed(secrets))
 	}
 	if len(decoded.Result) == 0 {
-		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw))
+		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw, secrets))
 	}
 	if result != nil {
 		if err := json.Unmarshal(decoded.Result, result); err != nil {
@@ -275,23 +304,29 @@ type StreamFunc func(dec *json.Decoder, open json.Delim) error
 // may take to send the answer. Use it for results others can make arbitrarily
 // long, such as the list of every output an account has received.
 func (c *Client) CallStream(ctx context.Context, method string, params any, decodeResult StreamFunc, opts ...CallOption) error {
-	resp, cancel, err := c.post(ctx, method, params, opts)
+	cc := newCallConfig(opts)
+	resp, cancel, err := c.post(ctx, method, params, cc)
 	if err != nil {
 		return err
 	}
+	secrets := c.secretsFor(cc)
 	defer cancel()
 	defer func() { _ = resp.Body.Close() }()
 
 	// Keep the start of the body so a response that is not JSON-RPC can be
 	// reported as an *HTTPError, as Call does.
-	head := &prefixRecorder{limit: maxErrorBodyBytes}
+	head := &prefixRecorder{limit: errorBodyKeep(secrets)}
 	dec := json.NewDecoder(io.TeeReader(resp.Body, head))
 	// fail classifies a decoding failure: a document that is not a JSON-RPC
 	// response is an *HTTPError; a read that failed part way (a timeout, a
 	// dropped connection) is reported as itself.
 	fail := func(err error) error {
 		if isStructural(err) {
-			return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, head.buf.Bytes()))
+			// The decoder stops reading where the document went wrong, which
+			// may be inside a secret the body echoes: read the rest of what
+			// httpError keeps, so it finds that secret whole.
+			_, _ = io.CopyN(head, resp.Body, int64(head.limit-head.buf.Len()))
+			return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, head.buf.Bytes(), secrets))
 		}
 		return fmt.Errorf("%s: read response: %w", method, withoutURL(err))
 	}
@@ -348,9 +383,9 @@ func (c *Client) CallStream(ctx context.Context, method string, params any, deco
 	}
 	switch {
 	case rpcErr != nil:
-		return fmt.Errorf("%s: %w", method, rpcErr)
+		return fmt.Errorf("%s: %w", method, rpcErr.scrubbed(secrets))
 	case !sawResult:
-		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, head.buf.Bytes()))
+		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, head.buf.Bytes(), secrets))
 	}
 	return nil
 }
@@ -368,11 +403,7 @@ func isStructural(err error) bool {
 
 // post sends one request. On success the caller must close the response body
 // and then call the returned cancel func.
-func (c *Client) post(ctx context.Context, method string, params any, opts []CallOption) (*http.Response, context.CancelFunc, error) {
-	var cc callConfig
-	for _, opt := range opts {
-		opt(&cc)
-	}
+func (c *Client) post(ctx context.Context, method string, params any, cc callConfig) (*http.Response, context.CancelFunc, error) {
 	body, err := json.Marshal(request{JSONRPC: "2.0", ID: c.nextID.Add(1), Method: method, Params: params})
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: encode request: %w: %w", method, ErrNotSent, err)
@@ -458,17 +489,48 @@ func readLimited(r io.Reader, limit int64) ([]byte, error) {
 	return raw, nil
 }
 
-func httpError(status int, body []byte) *HTTPError {
-	if len(body) > maxErrorBodyBytes {
-		body = body[:maxErrorBodyBytes]
+// errorBodyKeep is how much of a body httpError needs: the part an *HTTPError
+// keeps, and enough past it that a secret the cut would split is still found
+// whole.
+func errorBodyKeep(secrets *redact.Secrets) int { return maxErrorBodyBytes + secrets.Longest() }
+
+func httpError(status int, body []byte, secrets *redact.Secrets) *HTTPError {
+	if keep := errorBodyKeep(secrets); len(body) > keep {
+		body = body[:keep]
 	}
-	clean := strings.Map(func(r rune) rune {
+	// Scrubbed before and after removing control characters: a secret the
+	// server split with one would otherwise be joined up again.
+	text := secrets.Scrub(cleanText(secrets.Scrub(string(body))))
+	if len(text) > maxErrorBodyBytes {
+		text = strings.ToValidUTF8(text[:maxErrorBodyBytes], "")
+	}
+	return &HTTPError{StatusCode: status, Body: strings.TrimSpace(text)}
+}
+
+// cleanText removes control characters and invalid UTF-8 from server text.
+func cleanText(s string) string {
+	return strings.Map(func(r rune) rune {
 		if r == unicode.ReplacementChar || (unicode.IsControl(r) && r != ' ') {
 			return -1
 		}
 		return r
-	}, string(body))
-	return &HTTPError{StatusCode: status, Body: strings.TrimSpace(clean)}
+	}, s)
+}
+
+// scrubbed returns e with the call's credentials replaced in Message and
+// Data.
+func (e *Error) scrubbed(secrets *redact.Secrets) *Error {
+	out := *e
+	out.Message = secrets.Scrub(e.Message)
+	if len(e.Data) > 0 {
+		if data := secrets.Scrub(string(e.Data)); data != string(e.Data) {
+			out.Data = json.RawMessage(data)
+			if !json.Valid(out.Data) {
+				out.Data = json.RawMessage(`"` + redact.Replacement + `"`)
+			}
+		}
+	}
+	return &out
 }
 
 // prefixRecorder keeps the first limit bytes written to it.
