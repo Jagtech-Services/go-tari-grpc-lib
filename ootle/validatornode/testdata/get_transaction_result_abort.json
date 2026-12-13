@@ -1,0 +1,43 @@
+{
+ "jsonrpc": "2.0",
+ "id": 20,
+ "result": {
+  "transaction_execution": {
+   "result": {
+    "finalize": {
+     "transaction_hash": "8c1b7e2a5d6f4e3c9b0a1d2e3f405162738495a6b7c8d9eaf0b1c2d3e4f50617",
+     "events": [],
+     "logs": [],
+     "result": {
+      "Reject": {
+       "InsufficientFeesPaid": "fee too low"
+      }
+     },
+     "fee_receipt": {
+      "total_fee_payment": 0,
+      "total_fees_paid": 0,
+      "total_fee_overcharge": 0,
+      "cost_breakdown": {
+       "breakdown": {}
+      },
+      "exhaust_burn": 0
+     },
+     "total_fees_required": 0
+    },
+    "execution_time": {
+     "secs": 0,
+     "nanos": 900000
+    },
+    "execute_epoch": null,
+    "wasm_execution_points": 0,
+    "native_execution_points": 0
+   },
+   "resolved_inputs": [],
+   "resulting_outputs": []
+  },
+  "final_decision": {
+   "Abort": "InsufficientFeesPaid"
+  },
+  "finalize_at": "2026-06-12 00:00:00.0"
+ }
+}

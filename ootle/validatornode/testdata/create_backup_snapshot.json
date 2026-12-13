@@ -1,0 +1,7 @@
+{
+ "jsonrpc": "2.0",
+ "id": 31,
+ "result": {
+  "path": "/var/lib/tari/esmeralda/validator_node/backups/snapshot-20261127T140311Z"
+ }
+}

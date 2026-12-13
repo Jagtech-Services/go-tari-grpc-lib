@@ -1,0 +1,20 @@
+{
+ "jsonrpc": "2.0",
+ "id": 11,
+ "result": {
+  "committee": {
+   "members": [
+    {
+     "address": "12D3L7AUxJ5fk7wTmMEW9cZ1g8q2kUj3rXbN4sYv6pHa9dWeRtQ",
+     "public_key": "10780fe1b4d31f8350e4b881dccd8f8210ce056050ac6dd8cca88ca16710b044",
+     "vote_power": 1
+    },
+    {
+     "address": "12D3L7AVBfeG5oK1fKWr9rLZf2T6Zy3sFhZw4PfJ5d6Q2nYx8Hxm",
+     "public_key": "c480fe3a76f03dcdce8d7c85ac7d0001ec97b667260172709b23818c8707e503",
+     "vote_power": 1
+    }
+   ]
+  }
+ }
+}

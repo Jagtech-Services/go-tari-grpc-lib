@@ -1,0 +1,14 @@
+{
+ "jsonrpc": "2.0",
+ "id": 5,
+ "result": {
+  "epoch": 10990,
+  "height": 1794,
+  "state": "Running",
+  "state_versions": {
+   "0": 37,
+   "1": 1200,
+   "2": 18446744073709551615
+  }
+ }
+}

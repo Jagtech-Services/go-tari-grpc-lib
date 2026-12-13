@@ -1,0 +1,8 @@
+{
+ "jsonrpc": "2.0",
+ "id": 28,
+ "result": {
+  "transaction_id": "8c1b7e2a5d6f4e3c9b0a1d2e3f405162738495a6b7c8d9eaf0b1c2d3e4f50617",
+  "dry_run_result": null
+ }
+}

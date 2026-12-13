@@ -1,0 +1,47 @@
+{
+ "jsonrpc": "2.0",
+ "id": 19,
+ "result": {
+  "transaction_execution": {
+   "result": {
+    "finalize": {
+     "transaction_hash": "8c1b7e2a5d6f4e3c9b0a1d2e3f405162738495a6b7c8d9eaf0b1c2d3e4f50617",
+     "events": [],
+     "logs": [],
+     "result": {
+      "Accept": {
+       "up_substates": [],
+       "down_substates": [],
+       "fee_withdrawals": []
+      }
+     },
+     "fee_receipt": {
+      "total_fee_payment": 1250,
+      "total_fees_paid": 1250,
+      "total_fee_overcharge": 0,
+      "cost_breakdown": {
+       "breakdown": {
+        "Initial": 250,
+        "RuntimeCall": 400,
+        "Storage": 600
+       }
+      },
+      "exhaust_burn": 125
+     },
+     "total_fees_required": 1250
+    },
+    "execution_time": {
+     "secs": 0,
+     "nanos": 3500000
+    },
+    "execute_epoch": 10990,
+    "wasm_execution_points": 182340,
+    "native_execution_points": 0
+   },
+   "resolved_inputs": [],
+   "resulting_outputs": []
+  },
+  "final_decision": "Commit",
+  "finalize_at": "2026-11-27 14:03:11.52"
+ }
+}

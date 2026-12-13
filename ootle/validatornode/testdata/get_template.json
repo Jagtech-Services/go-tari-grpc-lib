@@ -1,0 +1,82 @@
+{
+ "jsonrpc": "2.0",
+ "id": 13,
+ "result": {
+  "metadata": {
+   "name": "Account",
+   "address": "8f3e5f6c1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5",
+   "code_size": 123456
+  },
+  "abi": {
+   "template_name": "Account",
+   "functions": [
+    {
+     "name": "create",
+     "kind": "Function",
+     "arguments": [
+      {
+       "name": "owner_public_key",
+       "arg_type": {
+        "Other": {
+         "name": "RistrettoPublicKeyBytes"
+        }
+       }
+      }
+     ],
+     "output": "Component"
+    },
+    {
+     "name": "balance",
+     "kind": {
+      "Method": "Ref"
+     },
+     "arguments": [
+      {
+       "name": "resource",
+       "arg_type": {
+        "WellKnown": "ResourceAddress"
+       }
+      }
+     ],
+     "output": "Amount"
+    },
+    {
+     "name": "withdraw",
+     "kind": {
+      "Method": "RefMut"
+     },
+     "arguments": [
+      {
+       "name": "resource",
+       "arg_type": {
+        "WellKnown": "ResourceAddress"
+       }
+      },
+      {
+       "name": "amount",
+       "arg_type": {
+        "WellKnown": "Amount"
+       }
+      }
+     ],
+     "output": "Bucket"
+    },
+    {
+     "name": "migrate",
+     "kind": {
+      "Migration": {
+       "from": {
+        "Other": {
+         "name": "AccountV0"
+        }
+       }
+      }
+     },
+     "arguments": [],
+     "output": "Unit"
+    }
+   ],
+   "version": 0
+  }
+ }
+}
