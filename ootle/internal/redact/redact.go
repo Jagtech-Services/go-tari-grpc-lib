@@ -8,6 +8,7 @@ package redact
 import (
 	"encoding/base64"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -89,15 +90,38 @@ func (s *Secrets) With(more ...string) *Secrets {
 	return b.done()
 }
 
-// Scrub returns text with every secret replaced by Replacement.
+// tokenShape matches a bearer token the Ootle wallet daemon issues, or the
+// start of one: a JSON Web Token (a base64url run beginning "eyJ", the
+// encoding of `{"` with which every JWT header starts, and its other
+// dot-separated parts), or an API key or cookie token ("tw_" or "tc_" and a
+// base64url run: applications/tari_walletd/src/handlers/auth/api_keys.rs and
+// cookie.rs). The daemon issues such tokens (auth.request answers with a JWT,
+// auth.create_api_key with an API key) that a client cannot know in advance,
+// so they are recognised by their shape.
+//
+// A token starts a word: group 1, kept, is the start of the text, a character
+// that is not a letter or digit, or a percent-encoded byte ("%20eyJ..."). Its
+// run takes in the characters a caller's clean function removes (control
+// characters and invalid UTF-8, see ScrubPrefix), so a token split by one is
+// replaced whole. A token cut short keeps its prefix, so its start is
+// replaced too.
+var tokenShape = regexp.MustCompile(`(^|[^A-Za-z0-9]|%[0-9A-Fa-f]{2})` +
+	`(?:eyJ[A-Za-z0-9_\-\x00-\x1f\x7f-\x9f\x{FFFD}]*(?:\.[A-Za-z0-9_\-\x00-\x1f\x7f-\x9f\x{FFFD}]*){0,2}` +
+	`|t[wc]_[A-Za-z0-9_\-\x00-\x1f\x7f-\x9f\x{FFFD}]*)`)
+
+// Scrub returns text with every secret, and anything shaped like a token the
+// wallet daemon issues (a JSON Web Token, or a "tw_" or "tc_" token), replaced
+// by Replacement. A nil Secrets still replaces the latter.
 func (s *Secrets) Scrub(text string) string {
-	if s == nil {
-		return text
-	}
-	for _, secret := range s.list {
-		if strings.Contains(text, secret) {
-			text = strings.ReplaceAll(text, secret, Replacement)
+	if s != nil {
+		for _, secret := range s.list {
+			if strings.Contains(text, secret) {
+				text = strings.ReplaceAll(text, secret, Replacement)
+			}
 		}
+	}
+	if strings.Contains(text, "eyJ") || strings.Contains(text, "tw_") || strings.Contains(text, "tc_") {
+		text = tokenShape.ReplaceAllString(text, "${1}"+Replacement)
 	}
 	return text
 }

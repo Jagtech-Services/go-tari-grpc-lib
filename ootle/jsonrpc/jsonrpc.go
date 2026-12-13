@@ -88,9 +88,10 @@ var ErrNotSent = errors.New("request was not sent")
 // Error is a JSON-RPC error object in an answer to a call. When it comes with
 // HTTP status 200 (HTTPStatus), as the Ootle daemons send every JSON-RPC
 // answer, it is the daemon refusing (or failing) the call. The call's
-// credentials are replaced by "[redacted]" in Message and Data, as in
-// HTTPError.Body (Data becomes the JSON string "[redacted]" if replacing them
-// would leave it invalid).
+// credentials, and anything shaped like a token the wallet daemon issues, are
+// replaced by "[redacted]" in Message and Data, as in HTTPError.Body (Data
+// becomes the JSON string "[redacted]" if replacing them would leave it
+// invalid).
 type Error struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
@@ -135,9 +136,15 @@ type HTTPError struct {
 	StatusCode int
 	// Body is the start of the response body, with control characters removed
 	// and the call's credentials (its bearer token, and the endpoint's
-	// userinfo, path and query) replaced by "[redacted]": a proxy's error page
-	// may echo the request. Where the body was cut, its end is dropped, since
-	// a credential cut in two cannot be recognised.
+	// userinfo, path and query), and anything shaped like a token the wallet
+	// daemon issues (a JSON Web Token, or a tw_ or tc_ token), replaced by
+	// "[redacted]": a proxy's error page may echo the request.
+	// Where the body was cut, its end is dropped, since a credential cut in
+	// two cannot be recognised. Body is empty for a JSON-RPC answer, and for
+	// a body that reads like JSON-RPC (it names a "jsonrpc", "result" or
+	// "params" member): that is the daemon's output or the client's request,
+	// which can carry credentials the client cannot know, such as the token
+	// auth.request answers with.
 	Body string
 	// result reports that the response was a JSON-RPC answer with a result,
 	// refused only because its status is not 2xx.
@@ -311,15 +318,13 @@ func (c *Client) Call(ctx context.Context, method string, params, result any, op
 	}
 	var decoded response
 	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw, false, secrets))
+		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw, false, false, secrets))
 	}
 	if decoded.Error != nil {
 		return fmt.Errorf("%s: %w", method, decoded.Error.received(resp.StatusCode, secrets))
 	}
 	if !is2xx(resp.StatusCode) || len(decoded.Result) == 0 {
-		httpErr := httpError(resp.StatusCode, raw, false, secrets)
-		httpErr.result = len(decoded.Result) > 0
-		return fmt.Errorf("%s: %w", method, httpErr)
+		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw, false, len(decoded.Result) > 0, secrets))
 	}
 	if result != nil {
 		if err := json.Unmarshal(decoded.Result, result); err != nil {
@@ -378,9 +383,7 @@ func (c *Client) CallStream(ctx context.Context, method string, params any, deco
 	// cut.
 	notJSONRPC := func(result bool) error {
 		_, err := io.CopyN(head, resp.Body, int64(head.limit-head.buf.Len()))
-		httpErr := httpError(resp.StatusCode, head.buf.Bytes(), err != io.EOF, secrets)
-		httpErr.result = result
-		return fmt.Errorf("%s: %w", method, httpErr)
+		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, head.buf.Bytes(), err != io.EOF, result, secrets))
 	}
 	// fail classifies a decoding failure: a document that is not a JSON-RPC
 	// response is an *HTTPError; a read that failed part way (a timeout, a
@@ -595,10 +598,20 @@ func readLimited(r io.Reader, limit int64) ([]byte, error) {
 // whole.
 func errorBodyKeep(secrets *redact.Secrets) int { return maxErrorBodyBytes + secrets.Longest() }
 
-// httpError builds the *HTTPError of a response that is not a JSON-RPC answer.
-// body is the start of the response, and more reports whether the response
-// goes on (or may go on) past it.
-func httpError(status int, body []byte, more bool, secrets *redact.Secrets) *HTTPError {
+// httpError builds the *HTTPError of a response that is not a JSON-RPC answer,
+// or (result) of a JSON-RPC answer with a result refused for its status. body
+// is the start of the response, and more reports whether the response goes on
+// (or may go on) past it.
+//
+// It keeps no excerpt of a JSON-RPC answer, nor of a body that reads like one
+// (a JSON-RPC document cut short or garbled, or a proxy echoing the request):
+// such a body is the daemon's output or the client's request, and can carry
+// credentials the client cannot know to redact, such as the token
+// auth.request answers with. Its status says enough.
+func httpError(status int, body []byte, more, result bool, secrets *redact.Secrets) *HTTPError {
+	if result || readsLikeJSONRPC(body) {
+		return &HTTPError{StatusCode: status, result: result}
+	}
 	if keep := errorBodyKeep(secrets); len(body) > keep {
 		body, more = body[:keep], true
 	}
@@ -610,6 +623,17 @@ func httpError(status int, body []byte, more bool, secrets *redact.Secrets) *HTT
 		text = strings.ToValidUTF8(text[:maxErrorBodyBytes], "")
 	}
 	return &HTTPError{StatusCode: status, Body: strings.TrimSpace(text)}
+}
+
+// readsLikeJSONRPC reports whether body names a JSON-RPC member ("jsonrpc",
+// "result", "params"): a JSON-RPC answer or request, whole or not.
+func readsLikeJSONRPC(body []byte) bool {
+	for _, member := range []string{`"jsonrpc"`, `"result"`, `"params"`} {
+		if bytes.Contains(body, []byte(member)) {
+			return true
+		}
+	}
+	return false
 }
 
 // decodeError returns err, a failure to decode a result, with the call's

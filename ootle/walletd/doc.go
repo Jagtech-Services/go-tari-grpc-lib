@@ -154,8 +154,12 @@
 //     not JSON-RPC reads "walletd: <method>: HTTP <status>, response is not
 //     JSON-RPC", and a JSON-RPC result with a non-2xx status reads
 //     "walletd: <method>: HTTP <status>, JSON-RPC result with a non-2xx
-//     status (not trusted)". The daemon's message is kept as sent, except that the
-//     call's credentials are redacted (see jsonrpc.Error). Documentation or
-//     alerts that quote the old texts must be updated, and code must not
-//     match them.
+//     status (not trusted)". The daemon's message is kept as sent, except
+//     that the call's credentials, and anything shaped like a token the
+//     daemon issues (a JSON Web Token, or a tw_ or tc_ token), are redacted
+//     (see jsonrpc.Error). An HTTP error quotes the start of a proxy's page,
+//     redacted the same way, but nothing of a body that reads like
+//     JSON-RPC, which may carry a token the daemon issued (see
+//     jsonrpc.HTTPError). Documentation or alerts that quote the old texts
+//     must be updated, and code must not match them.
 package walletd

@@ -1128,3 +1128,73 @@ func TestErrorRecordsHTTPStatus(t *testing.T) {
 		t.Error("an Error not read from an answer must not read as relayed")
 	}
 }
+
+// TestAnswerBodiesAreNotQuoted: an error never quotes a JSON-RPC answer, nor
+// a body that reads like one, since the daemon's output can carry a credential
+// the client cannot know to redact (auth.request answers with a token). A
+// token-shaped string is redacted from any other body as well.
+func TestAnswerBodiesAreNotQuoted(t *testing.T) {
+	const token = "eyJ0eXAiOiJKV1QiLCJhbGciOiJFZERTQSJ9.eyJpZCI6NDIsInBlcm1pc3Npb25zIjpbIkFkbWluIl19.c2lnbmF0dXJlLWJ5dGVz"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		result bool // a JSON-RPC result refused for its status
+		// cut: the body ends inside a value, which CallStream reports as
+		// a failed read rather than an *HTTPError.
+		cut bool
+	}{
+		{"result under 502", http.StatusBadGateway, `{"jsonrpc":"2.0","id":1,"result":{"token":"` + token + `"}}`, true, false},
+		{"result under 401", http.StatusUnauthorized, `{"jsonrpc":"2.0","id":1,"result":{"token":"` + token + `"}}`, true, false},
+		{"result cut short", http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":{"token":"` + token[:40], false, true},
+		{"result without jsonrpc, cut", http.StatusBadGateway, `{"id":1,"result":{"token":"` + token, false, true},
+		{"echoed request", http.StatusBadGateway, `<pre>{"jsonrpc":"2.0","method":"auth.request","params":{"token":"` + token + `"}}</pre>`, false, false},
+		{"token in a proxy page", http.StatusBadGateway, `<html>bad token ` + token + ` refused</html>`, false, false},
+		{"token start in a proxy page", http.StatusBadGateway, `<html>bad token ` + token[:24], false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := server(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				writeJSON(w, tc.body)
+			})
+			var got []int
+			for i, err := range []error{
+				c.Call(context.Background(), "auth.request", nil, nil),
+				c.CallStream(context.Background(), "auth.request", nil, listUtxos(&got)),
+			} {
+				if err == nil {
+					t.Fatal("no error")
+				}
+				if piece, ok := leaks(err.Error(), token); ok {
+					t.Errorf("error leaks %q of the token: %s", piece, err)
+				}
+				if strings.Contains(err.Error(), "eyJ") {
+					t.Errorf("error keeps the start of the token: %s", err)
+				}
+				var httpErr *HTTPError
+				if !errors.As(err, &httpErr) {
+					if tc.cut && i == 1 {
+						continue
+					}
+					t.Fatalf("error %v is not an *HTTPError", err)
+				}
+				if httpErr.result != tc.result {
+					t.Errorf("result = %v, want %v (%s)", httpErr.result, tc.result, err)
+				}
+				if readsLikeJSONRPC([]byte(tc.body)) && httpErr.Body != "" {
+					t.Errorf("Body = %q, want no excerpt of a JSON-RPC document", httpErr.Body)
+				}
+			}
+		})
+	}
+	// A proxy's page without such members keeps its (scrubbed) excerpt.
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		writeJSON(w, `<html>502 Bad Gateway</html>`)
+	})
+	err := c.Call(context.Background(), "m", nil, nil)
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) || httpErr.Body != "<html>502 Bad Gateway</html>" {
+		t.Errorf("proxy page: %v, Body %q", err, httpErr.Body)
+	}
+}

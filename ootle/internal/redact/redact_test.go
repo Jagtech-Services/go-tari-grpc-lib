@@ -144,3 +144,71 @@ func TestScrubPrefix(t *testing.T) {
 		t.Errorf("ScrubPrefix with no secrets = %q", got)
 	}
 }
+
+// TestScrubJWTShapes: a JSON Web Token, or the start of one, is redacted by
+// its shape, whatever secrets are known, and ordinary words are kept.
+func TestScrubTokenShapes(t *testing.T) {
+	const (
+		jwt    = "eyJ0eXAiOiJKV1QiLCJhbGciOiJFZERTQSJ9.eyJpZCI6NDJ9.c2lnbmF0dXJl"
+		apiKey = "tw_q83vEi8d0lKQ_-Xy1aYJcV5Vt2WkJ0fH3n9sNcR7uZM"
+		cookie = "tc_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v"
+	)
+	for _, s := range []*Secrets{nil, (*Secrets)(nil).With("other-secret")} {
+		for _, tc := range []struct{ text, want string }{
+			{jwt, Replacement},
+			{apiKey, Replacement},
+			{cookie, Replacement},
+			{`{"token":"` + jwt + `"}`, `{"token":"` + Replacement + `"}`},
+			{`{"api_key":"` + apiKey + `","id":3}`, `{"api_key":"` + Replacement + `","id":3}`},
+			{`{\"token\":\"` + jwt + `\"}`, `{\"token\":\"` + Replacement + `\"}`},
+			{"Bearer " + jwt + " refused", "Bearer " + Replacement + " refused"},
+			{"Authorization=Bearer%20" + apiKey + "&x=1", "Authorization=Bearer%20" + Replacement + "&x=1"},
+			{"%22" + jwt + "%22", "%22" + Replacement + "%22"},
+			{"key_" + cookie, "key_" + Replacement},
+			{jwt[:20], Replacement},
+			{jwt[:3], Replacement},
+			{apiKey[:3], Replacement},
+			{"a " + jwt + ", b " + apiKey + "; c " + cookie, "a " + Replacement + ", b " + Replacement + "; c " + Replacement},
+			// A token split by a character a clean function would remove is
+			// replaced whole.
+			{jwt[:10] + "\x01" + jwt[10:], Replacement},
+			{apiKey[:10] + "\xff" + apiKey[10:], Replacement},
+		} {
+			if got := s.Scrub(tc.text); got != tc.want {
+				t.Errorf("Scrub(%q) = %q, want %q", tc.text, got, tc.want)
+			}
+		}
+		for _, keep := range []string{"they eye a jet", "keyJam", "EYJ0", "eyj0eXAi", "etc_x", "stw_x", "Tw_x", "network tw", "tc", "a tc-b"} {
+			if got := s.Scrub(keep); got != keep {
+				t.Errorf("Scrub(%q) = %q, want it kept", keep, got)
+			}
+		}
+	}
+
+	// Cut inside the token, or split by a removed character: nothing of the
+	// token is kept.
+	clean := func(x string) string {
+		return strings.Map(func(r rune) rune {
+			if r == utf8.RuneError || unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, x)
+	}
+	s := (*Secrets)(nil).With("0123456789abcdef")
+	for _, token := range []string{jwt, apiKey, cookie} {
+		for cut := 3; cut <= len(token); cut++ {
+			for _, text := range []string{"token " + token[:cut], "token\n" + token[:cut], "token " + token[:cut/2] + "\x00" + token[cut/2:cut]} {
+				got := s.ScrubPrefix(text, true, clean)
+				for _, part := range []string{token[:3], token[3:cut]} {
+					if len(part) >= 3 && strings.Contains(got, part) {
+						t.Errorf("ScrubPrefix(%q) = %q, keeps %q", text, got, part)
+					}
+				}
+				if got := s.ScrubPrefix(text, false, clean); got != "token"+Replacement && got != "token "+Replacement {
+					t.Errorf("ScrubPrefix(%q, whole) = %q", text, got)
+				}
+			}
+		}
+	}
+}

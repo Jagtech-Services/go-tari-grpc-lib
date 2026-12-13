@@ -48,7 +48,7 @@ All three clients behave the same way, because taripay-gateway moves real funds 
 
 - **Fail closed.** A transport error, a non-2xx answer, a timeout, or a truncated, oversized or malformed answer is an error. It is never read as "not found", "empty" or a final status. Required fields that are missing or null fail decoding instead of being zero-filled.
 - **Ambiguous submissions.** Every error after which a transaction may have been submitted wraps `ootle.ErrAmbiguousSubmit`, together with the client's own `ErrAmbiguousSubmit`. Only errors that are provably pre-submission are left unwrapped: a refusal raised before the handler submits, or `jsonrpc.ErrNotSent`, meaning the request never left the client. Never build a replacement transaction for an ambiguous one until it is known to have failed. Each client's `ErrAmbiguousSubmit` doc says how to settle the outcome.
-- **No secrets in errors.** Errors never contain the endpoint URL, its credentials, an API key or a token. Server-supplied text such as proxy error pages or daemon messages has them redacted.
+- **No secrets in errors.** Errors never contain the endpoint URL, its credentials, an API key or a token. Server-supplied text such as proxy error pages or daemon messages has them redacted, together with anything shaped like a token the wallet daemon issues (a JSON Web Token, or a `tw_` or `tc_` token), which a client cannot know in advance. An HTTP error quotes nothing of a body that reads like JSON-RPC.
 - **No redirects** are followed. Responses are size-capped, except for the streamed lists, whose length has no fixed bound (each entry is still capped). Calls without a context deadline get a default timeout.
 
 ### Watching for payments (walletd)
