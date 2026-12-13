@@ -1,0 +1,1 @@
+{"committee":{"epoch":1093,"shard_group":{"start":0,"end_inclusive":255},"validator_set_hash":"cd8f4c9a9fddf19b0235fcf4a6caa333847123e1541ae74c77b90a79269c7145","members":[{"public_key":"df9ecf4c79e5ad77701cfc88c196632b353149d85810a381f469f8fc05dc1b92","vote_power":1},{"public_key":"daa7e410dcf14156d3ab3a94f42aad2b43806b9e2d50c2a63241c1d6aee238e5","vote_power":1}],"proof":""}}

@@ -1,0 +1,5 @@
+{"sos":{"shard":5,"max_state_version":1530,"num_updates":3,"has_more":false,"spends_incomplete":false},"update":{"Unspent":{"tag":305419896,"public_nonce":[218,167,228,16,220,241,65,86,211,171,58,148,244,42,173,43,67,128,107,158,45,80,194,166,50,65,193,214,174,226,56,229]}},"eos":null}
+{"sos":null,"update":{"Spent":{"id":[200,218,195,26,135,248,45,186,191,170,57,163,203,235,213,87,191,35,27,77,116,131,205,141,250,75,207,172,149,138,209,34],"version":3}},"eos":null}
+{"sos":null,"update":{"Burnt":{"id":[223,158,207,76,121,229,173,119,112,28,252,136,193,150,99,43,53,49,73,216,88,16,163,129,244,105,248,252,5,220,27,146],"version":7}},"eos":{"max_state_version":1530}}
+{"sos":{"shard":9,"max_state_version":88,"num_updates":1,"has_more":true,"spends_incomplete":false},"update":{"Unspent":{"tag":1,"public_nonce":[223,158,207,76,121,229,173,119,112,28,252,136,193,150,99,43,53,49,73,216,88,16,163,129,244,105,248,252,5,220,27,146]}},"eos":{"max_state_version":88}}
+{"sos":{"shard":12,"max_state_version":40,"num_updates":0,"has_more":false,"spends_incomplete":true},"update":null,"eos":{"max_state_version":40}}
