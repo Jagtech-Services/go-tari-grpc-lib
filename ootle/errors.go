@@ -13,10 +13,13 @@ import "errors"
 //
 // Never build a replacement transaction (new inputs, a new nonce) until the
 // first one is known to have failed: both could finalize and pay twice. An
-// aborted transaction is known to have failed only once the network's epoch
-// is past its max_epoch: until then, consensus sequences it again whenever it
-// is resubmitted, and it may commit. A replacement built earlier must spend
-// the same inputs, so that at most one of the two can commit.
+// aborted transaction, or one with no result, is known to have failed only
+// once the network's epoch is more than 3 epochs past its max_epoch
+// (upstream's TRANSACTION_EXPIRY_GRACE_EPOCHS): until its max_epoch,
+// consensus sequences it again whenever it is resubmitted, and a shard group
+// that prepared it by then can still finalize it as COMMIT up to two epochs
+// later. A replacement built earlier must spend the same inputs, so that at
+// most one of the two can commit.
 var ErrAmbiguousSubmit = errors.New("ootle: the transaction may have been submitted; look it up before replacing it")
 
 // IsAmbiguousSubmit reports whether err wraps ErrAmbiguousSubmit.

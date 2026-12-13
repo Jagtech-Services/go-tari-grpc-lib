@@ -78,6 +78,8 @@ if err != nil {
 
 `ListStealthUTXOs` decodes the list as it streams in and keeps only the outputs `keep` accepts. Anyone can grow an account's output list by sending it dust, so the list as a whole has no size cap. Each output is still held to `WithMaxResponseBytes` (64 MiB by default) and nesting depth is limited. Bound how long the call may take with `ctx`.
 
+If walletd runs with `indexer_trust = "verify"` (the default is `"trust"`), an output can turn Unspent again without being validated again: a freeze or unfreeze re-versions it, and the wallet adopts the new version once the indexer proves it. An output whose spend key the payer chose, which the wallet marked Invalid, can so come back as Unspent with no problem, and neither the list nor a record of the outputs once seen Invalid catches it. With `"verify"`, accept payments only in a resource no payer can freeze (its owner and Freeze rule admit only a party you trust; native XTR's Freeze rule is DenyAll), or review them by hand. See `walletd.UTXO.CreditProblem`.
+
 ### Sending (walletd)
 
 ```go
@@ -90,9 +92,15 @@ case err == nil:
 		return
 	}
 	// outcome.Kind tells Accepted from OnlyFeeAccepted, Rejected and InvalidTransaction.
-	// InvalidTransaction (Expired() or not) is the wallet giving up, not proof that the
-	// transfer cannot commit: settle it (balance, output status, an indexer's final
-	// result, or max_epoch passing) before paying again. See walletd.OutcomeInvalidTransaction.
+	// Rejected and InvalidTransaction are the wallet's record, not settled network
+	// outcomes: settle them before paying again. A Rejected transfer can still commit
+	// until the network's epoch is more than 3 epochs past its max_epoch;
+	// InvalidTransaction (Expired() or not) is the wallet giving up. Only an indexer's
+	// Finalized Commit, or the network's epoch being more than 3 epochs past max_epoch
+	// without a commit (checked with a validator node), settles them; the balance and
+	// output status never show that a transfer will not commit. Until then a
+	// replacement must spend the same inputs. See walletd.OutcomeRejected and
+	// walletd.OutcomeInvalidTransaction.
 case ootle.IsAmbiguousSubmit(err):
 	// The transfer may exist. Record it for reconciliation; do not send a replacement.
 case errors.Is(err, jsonrpc.ErrNotSent):
@@ -110,8 +118,8 @@ default:
 
 Each client keeps one transaction state local to itself, and neither treats it as final:
 
-- **Indexer:** `Rejected` is only that indexer's local record. Only a `Finalized` Commit settles a submission, and only as far as its execution result says (a Commit can be fee-only). A `Finalized` Abort is final only once the network's epoch is past the transaction's `max_epoch`: until then a resubmission is sequenced again and may commit, so a replacement must spend the same inputs. The indexer may also keep answering a cached Abort after a later attempt committed, so confirm an Abort with a validator node once `max_epoch` has passed.
-- **Validator node:** a `Commit` decision includes fee-only commits, and an `Abort` is not final before the transaction's `max_epoch` has passed. Use `GetTransactionResultResponse.Outcome()`.
+- **Indexer:** `Rejected` is only that indexer's local record. Only a `Finalized` Commit settles a submission, and only as far as its execution result says (a Commit can be fee-only). A `Finalized` Abort is final only once the network's epoch is more than 3 epochs past the transaction's `max_epoch`: up to `max_epoch` a resubmission is sequenced again, and a shard group that prepared it can still finalize it as COMMIT up to two epochs later, so until then a replacement must spend the same inputs. The indexer may also keep answering a cached Abort after a later attempt committed, so after that point confirm an Abort with a validator node.
+- **Validator node:** a `Commit` decision includes fee-only commits. An `Abort`, or no result, is not final until the network's epoch is more than 3 epochs past the transaction's `max_epoch`, and a node keeps answering an earlier attempt's Abort until its shard group sequences the new attempt. Use `GetTransactionResultResponse.Outcome()`.
 
 ### Current limitations
 
@@ -128,22 +136,25 @@ Every Go type that mirrors a tari-ootle Rust type ends its doc comment with `Ups
 - The listed serde code, by fingerprint. A mirrored type that does not derive serde, or that names a serde helper, fails the check until that code is listed.
 - The method and route tables against the daemons' dispatchers and routers.
 - Protocol constants: network bytes, HRPs, memo limits and hash domains.
-- The application error codes of walletd and the validator node. For walletd this also covers the fingerprints of the handlers that `preSubmitCodes` was reviewed against. The indexer's HTTP statuses are not compared.
+- The application error codes of walletd and the validator node. For walletd this also covers the fingerprints of the handlers that `preSubmitCodes` was reviewed against (in `testdata/upstream-handler-fingerprints.txt`) and of the code that dispatches to them. For the validator node it covers `submit_transaction`, whose error mapping `submitOutcomeUnknown` was reviewed against, and the mempool code that raises its validation refusal. For the indexer it covers the code that decides which HTTP statuses prove a submission was refused before it ran: the submit handler, the error responses, the rate limiter, the server's layer stack, and the versions of axum and tower-http (whose extractors and body limit answer 413, 415 and 422 before the handler runs).
+- The `Cargo.lock` versions of the transport crates (axum, axum-jrpc, tower-http) whose answers the error classification relies on.
 
-A fingerprint covers only the code it names. Code that the named code calls in turn is covered only where it is listed too, for example a `Display` impl that a `Serialize` impl uses.
+A fingerprint covers only the code it names. Code that the named code calls in turn is covered only where it is listed too, for example a `Display` impl that a `Serialize` impl uses. Comments and formatting (whitespace, line wrapping, rustfmt's trailing commas) do not change a fingerprint. A failing `drift.Dep` names what to review against it.
 
 ```
 scripts/check-ootle-drift.sh [tari-ootle-tag]   # default: latest release; exit 1 = drift
 OOTLE_UPSTREAM_SRC=/path/to/tari-ootle scripts/check-ootle-drift.sh   # use a local checkout
 ```
 
+The script exits 2 when it compared less than it should: every package with a `testdata/upstream-fingerprints.txt` must have run its own `TestUpstreamDrift`, and no drift test may be skipped.
+
 When the check reports drift:
 
 1. Review the upstream change.
 2. Update the Go types and their tests.
-3. For each walletd handler reported, review walletd's method table (permissions, `Submits`), `preSubmitCodes` and the finalizing methods against it. For the validator node, review `submitOutcomeUnknown` against `submit_transaction`.
+3. For each walletd handler reported, review walletd's method table (permissions, `Submits`), `preSubmitCodes` and the finalizing methods against it. For the validator node, review `submitOutcomeUnknown` against `submit_transaction`. For a reported dependency, review what its message names.
 4. Bump `ootle.UpstreamVersion` and `ootle.UpstreamCommit`.
-5. Re-record the fingerprints with `OOTLE_DRIFT_UPDATE=1 scripts/check-ootle-drift.sh <tag>`. Never re-record just to make a failing check pass.
+5. Re-record the fingerprints with `OOTLE_DRIFT_UPDATE=1 scripts/check-ootle-drift.sh <tag>`. This rewrites every `ootle/**/testdata/upstream-*fingerprints.txt`, the handler and submit-path files included; those files are never edited by hand. Never re-record just to make a failing check pass.
 
 `.github/workflows/upstream-drift.yml` runs both drift checks every Monday and on demand.
 
