@@ -284,11 +284,17 @@ func (r *AccountsCreateOrGetResponse) UnmarshalJSON(data []byte) error {
 	return decodeAccountWithAddress("AccountsCreateOrGetResponse", data, (*plain)(r), "created")
 }
 
-// checkAccount checks that a response's address belongs to its account: the
+// checkAccount checks that a response's address and account agree. The
 // daemon builds an account's address from the account's owner public key
 // (AccountsApi::get_address_for_account), so the address's account key must
-// be that key. A daemon answering otherwise is broken, and a payment system
-// must not hand out such an address.
+// be that key. And the account's component address must be the one that key
+// derives: the wallet derives it so whenever it stores an account, whether it
+// creates, recovers or imports one (derive_account_address_from_public_key in
+// crates/wallet/sdk/src/apis/accounts.rs), a sender derives it so to pay the
+// address (stealth_transfer/api.rs), and the wallet credits a stealth output
+// to that component (stealth_outputs.rs). A daemon answering otherwise is
+// broken: a payment to the address would land in another component than the
+// one reported, and a payment system must not hand out such an address.
 func checkAccount(method string, account Account, address ootle.Address) error {
 	if address.IsZero() {
 		return fmt.Errorf("walletd: %s: the daemon returned an account without an address", method)
@@ -297,13 +303,18 @@ func checkAccount(method string, account Account, address ootle.Address) error {
 		return fmt.Errorf("walletd: %s: the address of account %s does not carry its owner public key",
 			method, account.ComponentAddress)
 	}
+	if derived := address.AccountComponentAddress(); account.ComponentAddress != derived {
+		return fmt.Errorf("walletd: %s: account %s is not the component its owner public key derives (%s)",
+			method, account.ComponentAddress, derived)
+	}
 	return nil
 }
 
 // GetAccount returns the account named by nameOrAddress (accounts.get), and
 // its Ootle address. A missing account is IsNotFound. The client checks that
-// the address's account key is the account's owner public key and fails
-// otherwise.
+// the address's account key is the account's owner public key, and that the
+// account's component address is the one that key derives
+// (ootle.AccountComponentAddress), and fails otherwise.
 //
 // The reference is always sent in its tagged form, so a name that looks like
 // a component address is still looked up as a name. To read a setting that

@@ -57,6 +57,10 @@ func TestGetAccount_Refused(t *testing.T) {
 		name, result, want string
 	}{
 		{"address of another account", mismatch, "does not carry its owner public key"},
+		// The owner key matches the address, but the component is another
+		// account's: payments to the address would land elsewhere.
+		{"component of another account", strings.Replace(accountJSON, walletComponent, payerComponent, 1),
+			"account " + payerComponent + " is not the component its owner public key derives (" + walletComponent + ")"},
 		{"no address", strings.Replace(accountJSON, `"address":"`+walletAddr+`"`, `"address":null`, 1), `null "address"`},
 		{"invalid address", strings.Replace(accountJSON, walletAddr, "otl_esm_1nope", 1), "decode result"},
 		{"no owner key", strings.Replace(accountJSON, `"owner_public_key":"`+walletOwnerKey+`",`, "", 1), `missing "owner_public_key"`},
