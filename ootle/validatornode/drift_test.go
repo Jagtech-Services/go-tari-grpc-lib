@@ -1,23 +1,30 @@
 package validatornode
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle/internal/drift"
 	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle/internal/rustsrc"
 )
 
-// dispatchEntryRE splits a dispatch entry into method name and handler.
-var dispatchEntryRE = regexp.MustCompile(`^"([a-z_]+)" => handlers\.([a-z_]+)$`)
-
 const (
 	upstreamServer   = "applications/tari_validator_node/src/json_rpc/server.rs"
 	upstreamHandlers = "applications/tari_validator_node/src/json_rpc/handlers.rs"
 	upstreamErrors   = "applications/tari_validator_node/src/json_rpc/jrpc_errors.rs"
+	upstreamMempool  = "applications/tari_validator_node/src/p2p/services/mempool/service.rs"
+	upstreamMempErr  = "applications/tari_validator_node/src/p2p/services/mempool/error.rs"
 	upstreamState    = "crates/consensus/src/hotstuff/state_machine/state.rs"
 	upstreamSubstate = "crates/engine_types/src/substate.rs"
 	upstreamDecision = "crates/consensus_types/src/decision.rs"
@@ -28,14 +35,32 @@ const (
 	upstreamRecord   = "crates/storage/src/consensus_models/substate.rs"
 )
 
+// upstreamDeps is the upstream code outside the marked definitions that
+// decides the JSON form of this package's types (see drift.Dep).
+var upstreamDeps = []drift.Dep{
+	// Fixed-length hex (Hash32, keys) and hex (TransactionId,
+	// SubstateAddress).
+	{Ref: drift.Ref{Path: "crates/template_lib_types/src/serde_helpers.rs", Name: "mod:fixed_hex"}, Covers: []string{"crate::serde_helpers::fixed_hex"}},
+	{Ref: drift.Ref{Path: "crates/template_lib_types/src/hex.rs", Name: "file:*"}},
+	{Ref: drift.Ref{Path: "crates/ootle_serde/src/hex.rs", Name: "file:*"}, Covers: []string{"ootle_serde::hex"}},
+	// BlockID: create_hash_type! makes BlockId a transparent ootle_serde::hex
+	// newtype over a 32-byte FixedHash.
+	{Ref: drift.Ref{Path: "crates/consensus_types/src/ids/block_id.rs", Name: "call:create_hash_type:BlockId"}},
+	{Ref: drift.Ref{Path: "crates/consensus_types/src/ids/macros.rs", Name: "macro:create_hash_type"}},
+	// DateTime parses time::PrimitiveDateTime's human-readable form, which
+	// belongs to the time crate.
+	{Ref: drift.Ref{Path: "Cargo.lock", Name: "crate:time"}},
+}
+
 // TestUpstreamDrift compares this package with the tari-ootle checkout named
 // by OOTLE_UPSTREAM_SRC (skipped when it is not set; run
 // scripts/check-ootle-drift.sh): every marked type, the method table against
-// the node's dispatch table, and the codes, limits and names the client
+// the node's dispatch table, the error mapping submit_transaction's
+// classification rests on, and the codes, limits and names the client
 // hard-codes.
 func TestUpstreamDrift(t *testing.T) {
 	src := drift.Source(t)
-	drift.CheckPackage(t, src, ".")
+	drift.CheckPackage(t, src, ".", upstreamDeps...)
 	up := drift.NewUpstream(src)
 
 	strs := func(path, pattern string) []string {
@@ -53,9 +78,30 @@ func TestUpstreamDrift(t *testing.T) {
 		}
 	}
 
-	// The method table against the dispatch match (commented-out entries
-	// are skipped by Strings).
-	dispatched := strs(upstreamServer, `^\s*"([a-z_]+)" => handlers\.`)
+	// code reads an upstream file without its comments.
+	code := func(path string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(src, filepath.FromSlash(path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := stripRustComments(string(b))
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		return out
+	}
+
+	// The method table against every arm of the dispatch match, and each
+	// arm calls the handler of the same name, so the handler a method's
+	// documentation describes is the one it reaches.
+	dispatched, problems, err := dispatchTable(code(upstreamServer))
+	if err != nil {
+		t.Fatalf("%s: %v", upstreamServer, err)
+	}
+	for _, p := range problems {
+		t.Errorf("%s: %s", upstreamServer, p)
+	}
 	if len(dispatched) < 20 {
 		t.Fatalf("found only %d dispatched methods in %s; the dispatch table moved or changed shape", len(dispatched), upstreamServer)
 	}
@@ -67,17 +113,40 @@ func TestUpstreamDrift(t *testing.T) {
 	if len(have) != len(dispatched) {
 		t.Errorf("this library lists %d methods, upstream dispatches %d", len(have), len(dispatched))
 	}
-	// Each dispatched name calls the handler of the same name, so the
-	// handler a method's documentation describes is the one it reaches.
-	for _, line := range strs(upstreamServer, `^\s*("[a-z_]+" => handlers\.[a-z_]+)\(`) {
-		m := dispatchEntryRE.FindStringSubmatch(line)
-		if m == nil {
-			t.Errorf("unrecognised dispatch entry %q", line)
-			continue
-		}
-		if m[1] != m[2] {
-			t.Errorf("upstream dispatches %q to handler %s", m[1], m[2])
-		}
+
+	// submit_transaction's error mapping, on which submitOutcomeUnknown
+	// rests: -32602 (its params) and 400 (a dry run) before the mempool,
+	// -32600 only for the mempool's validation refusal, -32603 for any other
+	// mempool error.
+	if body, err := rustFnBody(code(upstreamHandlers), "pub async fn submit_transaction("); err != nil {
+		t.Errorf("%s: submit_transaction: %v; review submitOutcomeUnknown", upstreamHandlers, err)
+	} else if got := rustDigest(body); got != submitTransactionDigest {
+		t.Errorf("%s: submit_transaction changed since it was last reviewed (digest %s, reviewed %s). "+
+			"submitOutcomeUnknown treats -32700, -32600, -32601, -32602 and 400 from it as not submitted: "+
+			"check each is still raised only before the transaction reaches the mempool, or for the mempool's "+
+			"validation refusal, then set submitTransactionDigest. It now reads:\n%s",
+			upstreamHandlers, got, submitTransactionDigest, normaliseRust(dropLogStatements(body)))
+	}
+	// -32600 is chosen by is_transaction_validator_error, which selects only
+	// the validation refusal.
+	if body, err := rustFnBody(code(upstreamMempErr), "pub fn is_transaction_validator_error("); err != nil ||
+		normaliseRust(body) != "matches!(self, MempoolError::TransactionValidationError(_))" {
+		t.Errorf("%s: is_transaction_validator_error changed%s; review submitOutcomeUnknown, which treats the -32600 it selects as not submitted", upstreamMempErr, because(err))
+	}
+	// The mempool validates a transaction in one place only, and refuses an
+	// invalid one before it propagates anything, so the validation refusal
+	// means the transaction was discarded unsent.
+	service := code(upstreamMempool)
+	if i := strings.Index(service, "#[cfg(test)]"); i >= 0 {
+		service = service[:i]
+	}
+	body, err := rustFnBody(service, "async fn handle_new_transaction(")
+	validate := strings.Index(body, ".validate(")
+	refusal := strings.Index(body, "if let Err(e) = validation_result {")
+	propagate := strings.Index(body, ".propagate(")
+	if err != nil || strings.Count(service, ".validate(") != 1 || validate < 0 || refusal < validate ||
+		propagate < refusal || strings.Count(service, ".propagate(") != strings.Count(body, ".propagate(") {
+		t.Errorf("%s: handle_new_transaction no longer refuses an invalid transaction before propagating it, or the mempool validates elsewhere%s; review submitOutcomeUnknown, which treats the validation refusal (-32600) as not submitted", upstreamMempool, because(err))
 	}
 
 	// The JSON-RPC route this client defaults to.
@@ -227,10 +296,406 @@ func TestUpstreamDrift(t *testing.T) {
 	}
 }
 
+// because returns ": " and err's text, or "" for a nil err.
+func because(err error) string {
+	if err == nil {
+		return ""
+	}
+	return ": " + err.Error()
+}
+
+// submitTransactionDigest is rustDigest of handlers.rs submit_transaction at
+// ootle.UpstreamVersion, whose error mapping submitOutcomeUnknown was last
+// reviewed against. Change it only after that review.
+const submitTransactionDigest = "f7913666274f69c3"
+
+// rustDigest is a short digest of a function body, ignoring comments (already
+// stripped), log statements and formatting.
+func rustDigest(body string) string {
+	h := sha256.Sum256([]byte(normaliseRust(dropLogStatements(body))))
+	return hex.EncodeToString(h[:])[:16]
+}
+
+// normaliseRust collapses every run of whitespace to one space.
+func normaliseRust(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// logMacroRE matches the start of a log statement.
+var logMacroRE = regexp.MustCompile(`\b(?:trace|debug|info|warn|error)!\s*\(`)
+
+// dropLogStatements removes the log macro invocations (and their semicolons)
+// from comment-free Rust code.
+func dropLogStatements(s string) string {
+	for {
+		loc := logMacroRE.FindStringIndex(s)
+		if loc == nil {
+			return s
+		}
+		end, err := rustClose(s, loc[1]-1)
+		if err != nil {
+			return s
+		}
+		rest := strings.TrimLeft(s[end+1:], " \t\r\n")
+		rest = strings.TrimPrefix(rest, ";")
+		s = s[:loc[0]] + rest
+	}
+}
+
+// rustFnBody returns the body, without its braces, of the one function in
+// comment-free Rust code whose declaration starts with sig, which must end
+// with the parameter list's "(".
+func rustFnBody(src, sig string) (string, error) {
+	if n := strings.Count(src, sig); n != 1 {
+		return "", fmt.Errorf("found %q %d times", sig, n)
+	}
+	params := strings.Index(src, sig) + len(sig) - 1
+	end, err := rustClose(src, params)
+	if err != nil {
+		return "", err
+	}
+	open := strings.IndexByte(src[end:], '{')
+	if open < 0 {
+		return "", fmt.Errorf("%q has no body", sig)
+	}
+	open += end
+	end, err = rustClose(src, open)
+	if err != nil {
+		return "", err
+	}
+	return src[open+1 : end], nil
+}
+
+var (
+	// stringArmRE matches a match arm pattern of string literals.
+	stringArmRE  = regexp.MustCompile(`^"[^"\\]*"(?:\s*\|\s*"[^"\\]*")*$`)
+	armLiteralRE = regexp.MustCompile(`"([^"\\]*)"`)
+	// handlerCallRE matches the expression of a dispatch arm that calls a
+	// handler, alone or as the only expression of a block.
+	handlerCallRE = regexp.MustCompile(`^(?:\{\s*)?handlers\.([A-Za-z0-9_]+)\(value\)\.await(?:\s*\})?$`)
+	fallbackArmRE = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+)
+
+// dispatchTable reads the node's dispatch match out of comment-free
+// server.rs: the method names of every arm, whatever they look like and
+// whatever the arm calls, and a problem for each arm that does not call the
+// handler named like its method, and for each arm other than string arms and
+// the final method_not_found fallback.
+func dispatchTable(server string) (names, problems []string, err error) {
+	const head = "match value.method.as_str() {"
+	if n := strings.Count(server, head); n != 1 {
+		return nil, nil, fmt.Errorf("found %q %d times; the dispatch table moved or changed shape", head, n)
+	}
+	open := strings.Index(server, head) + len(head) - 1
+	end, err := rustClose(server, open)
+	if err != nil {
+		return nil, nil, err
+	}
+	arms, err := matchArms(server[open+1 : end])
+	if err != nil {
+		return nil, nil, err
+	}
+	for i, arm := range arms {
+		pattern, body := strings.TrimSpace(arm.pattern), normaliseRust(arm.body)
+		switch {
+		case stringArmRE.MatchString(pattern):
+			call := handlerCallRE.FindStringSubmatch(body)
+			for _, m := range armLiteralRE.FindAllStringSubmatch(pattern, -1) {
+				names = append(names, m[1])
+				switch {
+				case call == nil:
+					problems = append(problems, fmt.Sprintf("upstream dispatches %q to %q, not to handlers.%s(value); review the method", m[1], body, m[1]))
+				case call[1] != m[1]:
+					problems = append(problems, fmt.Sprintf("upstream dispatches %q to handler %s", m[1], call[1]))
+				}
+			}
+		case i == len(arms)-1 && fallbackArmRE.MatchString(pattern) && strings.Contains(body, "method_not_found("):
+			// Any other name: CodeMethodNotFound.
+		default:
+			problems = append(problems, fmt.Sprintf("unrecognised dispatch arm %q => %q", pattern, body))
+		}
+	}
+	return names, problems, nil
+}
+
+// matchArm is one arm of a match expression.
+type matchArm struct{ pattern, body string }
+
+// matchArms splits the inside of a comment-free match block into its arms.
+func matchArms(block string) ([]matchArm, error) {
+	var arms []matchArm
+	start, bodyStart, pattern := 0, -1, ""
+	for i := 0; i < len(block); i++ {
+		if end, ok := rustLiteralEnd(block, i); ok {
+			if end < 0 {
+				return nil, errors.New("unterminated literal")
+			}
+			i = end - 1
+			continue
+		}
+		switch c := block[i]; {
+		case c == '(' || c == '[' || c == '{':
+			end, err := rustClose(block, i)
+			if err != nil {
+				return nil, err
+			}
+			blockArm := c == '{' && bodyStart >= 0 && strings.TrimSpace(block[bodyStart:i]) == ""
+			i = end
+			if blockArm {
+				// A block arm ends with its block; a comma may follow.
+				arms = append(arms, matchArm{pattern, block[bodyStart : end+1]})
+				start, bodyStart = end+1, -1
+			}
+		case c == '=' && bodyStart < 0 && strings.HasPrefix(block[i:], "=>"):
+			pattern, bodyStart = block[start:i], i+2
+			i++
+		case c == ',':
+			if bodyStart >= 0 {
+				arms = append(arms, matchArm{pattern, block[bodyStart:i]})
+				bodyStart = -1
+			} else if p := strings.TrimSpace(block[start:i]); p != "" {
+				return nil, fmt.Errorf("match arm %q has no =>", p)
+			}
+			start = i + 1
+		}
+	}
+	if bodyStart >= 0 {
+		arms = append(arms, matchArm{pattern, block[bodyStart:]})
+	} else if p := strings.TrimSpace(block[start:]); p != "" {
+		return nil, fmt.Errorf("match arm %q has no =>", p)
+	}
+	return arms, nil
+}
+
+// stripRustComments returns src with every comment replaced by a space,
+// keeping string and character literals as they are.
+func stripRustComments(src string) (string, error) {
+	var b strings.Builder
+	for i := 0; i < len(src); {
+		if end, ok := rustLiteralEnd(src, i); ok {
+			if end < 0 {
+				return "", fmt.Errorf("unterminated literal at offset %d", i)
+			}
+			b.WriteString(src[i:end])
+			i = end
+			continue
+		}
+		switch {
+		case strings.HasPrefix(src[i:], "//"):
+			if j := strings.IndexByte(src[i:], '\n'); j >= 0 {
+				i += j
+			} else {
+				i = len(src)
+			}
+			b.WriteByte(' ')
+		case strings.HasPrefix(src[i:], "/*"):
+			// Block comments nest.
+			depth, j := 0, i
+			for j < len(src) {
+				switch {
+				case strings.HasPrefix(src[j:], "/*"):
+					depth, j = depth+1, j+2
+				case strings.HasPrefix(src[j:], "*/"):
+					depth, j = depth-1, j+2
+				default:
+					j++
+				}
+				if depth == 0 {
+					break
+				}
+			}
+			if depth != 0 {
+				return "", fmt.Errorf("unterminated block comment at offset %d", i)
+			}
+			b.WriteByte(' ')
+			i = j
+		default:
+			b.WriteByte(src[i])
+			i++
+		}
+	}
+	return b.String(), nil
+}
+
+// rustClose returns the index of the bracket closing the one at open in
+// comment-free Rust code, skipping literals and nested brackets of every kind.
+func rustClose(s string, open int) (int, error) {
+	depth := 0
+	for i := open; i < len(s); i++ {
+		if end, ok := rustLiteralEnd(s, i); ok {
+			if end < 0 {
+				return -1, fmt.Errorf("unterminated literal at offset %d", i)
+			}
+			i = end - 1
+			continue
+		}
+		switch s[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+			if depth == 0 {
+				return i, nil
+			}
+		}
+	}
+	return -1, fmt.Errorf("bracket at offset %d is not closed", open)
+}
+
+// rustLiteralEnd reports whether a string, raw string, byte string or
+// character literal starts at i, and where it ends (-1: it does not). A
+// lifetime ('a) is not a literal.
+func rustLiteralEnd(s string, i int) (int, bool) {
+	identBefore := i > 0 && (s[i-1] == '_' || s[i-1] >= 'a' && s[i-1] <= 'z' || s[i-1] >= 'A' && s[i-1] <= 'Z' || s[i-1] >= '0' && s[i-1] <= '9')
+	j := i
+	if !identBefore && strings.HasPrefix(s[j:], "b") && j+1 < len(s) && (s[j+1] == '"' || s[j+1] == '\'' || s[j+1] == 'r') {
+		j++
+	}
+	switch {
+	case !identBefore && s[j] == 'r' && j+1 < len(s) && (s[j+1] == '"' || s[j+1] == '#'):
+		k := j + 1
+		for k < len(s) && s[k] == '#' {
+			k++
+		}
+		if k >= len(s) || s[k] != '"' {
+			return 0, false // a raw identifier
+		}
+		closing := "\"" + strings.Repeat("#", k-j-1)
+		end := strings.Index(s[k+1:], closing)
+		if end < 0 {
+			return -1, true
+		}
+		return k + 1 + end + len(closing), true
+	case s[j] == '"':
+		for k := j + 1; k < len(s); k++ {
+			switch s[k] {
+			case '\\':
+				k++
+			case '"':
+				return k + 1, true
+			}
+		}
+		return -1, true
+	case s[j] == '\'':
+		if j+1 < len(s) && s[j+1] == '\\' {
+			if end := strings.IndexByte(s[j+2:], '\''); end >= 0 {
+				return j + 2 + end + 1, true
+			}
+			return -1, true
+		}
+		_, n := utf8.DecodeRuneInString(s[j+1:])
+		if j+1+n < len(s) && s[j+1+n] == '\'' {
+			return j + 1 + n + 1, true
+		}
+		return 0, false // a lifetime
+	}
+	return 0, false
+}
+
+// TestDispatchTable checks dispatchTable reports every way a method can be
+// added to the dispatch match, not only the one-line arms of today.
+func TestDispatchTable(t *testing.T) {
+	const pre = "async fn handler(value: JsonRpcExtractor) {\n    let result = match value.method.as_str() {\n"
+	const post = "        method => Ok(value.method_not_found(method)),\n    };\n}\n"
+	for _, tt := range []struct {
+		name     string
+		arms     string
+		names    []string
+		problems int
+	}{
+		{"one-line arms", `"get_identity" => handlers.get_identity(value).await,
+        // "get_transaction_status" => handlers.get_transaction_status(value).await,
+        /* "get_old" => handlers.get_old(value).await, */
+        "get_x" => handlers.get_x(value).await, // "// not a comment" in one
+`, []string{"get_identity", "get_x"}, 0},
+		{"digits and capitals", `"get_state_v2" => handlers.get_state_v2(value).await,
+        "getState" => handlers.getState(value).await,
+`, []string{"get_state_v2", "getState"}, 0},
+		{"alias of another handler", `"get_state_v2" => handlers.get_state(value).await,
+`, []string{"get_state_v2"}, 1},
+		{"block arm", `"get_substate_transaction_inclusion_proof" => {
+            handlers.get_substate_transaction_inclusion_proof(value).await
+        },
+        "get_y" => { handlers.get_y(value).await }
+`, []string{"get_substate_transaction_inclusion_proof", "get_y"}, 0},
+		{"block arm doing more", `"get_z" => {
+            let v = value;
+            handlers.get_z(v).await
+        },
+`, []string{"get_z"}, 1},
+		{"other receiver", `"get_fee_pool" => fee_handlers.get_fee_pool(value).await,
+`, []string{"get_fee_pool"}, 1},
+		{"or pattern", `"get_a" | "get_b" => handlers.get_a(value).await,
+`, []string{"get_a", "get_b"}, 1},
+		{"string with braces", `"get_c" => handlers.get_c(value).await.map_err(|e| anyhow!("{} }} {{", e)),
+`, []string{"get_c"}, 1},
+		{"guard", `m if m.starts_with("get_") => handlers.get(value).await,
+`, nil, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src, err := stripRustComments(pre + "        " + tt.arms + post)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names, problems, err := dispatchTable(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(names, tt.names) {
+				t.Errorf("names = %q, want %q", names, tt.names)
+			}
+			if len(problems) != tt.problems {
+				t.Errorf("problems = %q, want %d", problems, tt.problems)
+			}
+		})
+	}
+	src, _ := stripRustComments(pre + post[:strings.Index(post, "method")] + "_ => unreachable!(),\n    };\n}\n")
+	if _, problems, err := dispatchTable(src); err != nil || len(problems) != 1 {
+		t.Errorf("a wildcard fallback: problems %q, error %v", problems, err)
+	}
+}
+
+// TestRustFnBody checks the function body rustDigest hashes is found whole,
+// whatever its literals and comments hold, and that log statements and
+// formatting do not change the digest while code does.
+func TestRustFnBody(t *testing.T) {
+	const fn = `impl X {
+    pub async fn submit_transaction(&self, value: JsonRpcExtractor) -> JrpcResult {
+        let s = "}{ // not a comment"; let c = '}'; let r = r#"{"#;
+        /* } */ // }
+        debug!(target: LOG_TARGET, "Transaction {} ({})", tx_id, f(1));
+        self.mempool.submit_transaction(t).await.map_err(|e| JsonRpcErrorReason::InternalError)?;
+        Ok(x)
+    }
+    pub async fn submit_transaction_two(&self) {}
+}`
+	src, err := stripRustComments(fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := rustFnBody(src, "pub async fn submit_transaction(")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `let s = "}{ // not a comment"; let c = '}'; let r = r#"{"#; self.mempool.submit_transaction(t).await.map_err(|e| JsonRpcErrorReason::InternalError)?; Ok(x)`
+	if got := normaliseRust(dropLogStatements(body)); got != want {
+		t.Errorf("body = %q, want %q", got, want)
+	}
+	reformatted := strings.ReplaceAll(strings.ReplaceAll(fn, "        ", "\t"), `"Transaction {} ({})"`, `"Tx {}"`)
+	src2, _ := stripRustComments(reformatted)
+	body2, _ := rustFnBody(src2, "pub async fn submit_transaction(")
+	if rustDigest(body2) != rustDigest(body) {
+		t.Error("formatting or a log statement changed the digest")
+	}
+	changed, _ := stripRustComments(strings.Replace(fn, "InternalError", "InvalidRequest", 1))
+	body3, _ := rustFnBody(changed, "pub async fn submit_transaction(")
+	if rustDigest(body3) == rustDigest(body) {
+		t.Error("a changed error reason kept the digest")
+	}
+}
+
 // TestUpstreamFingerprintsRecorded checks, without the upstream source, that
 // every marked type has a recorded fingerprint.
 func TestUpstreamFingerprintsRecorded(t *testing.T) {
-	drift.CheckFingerprintFile(t, ".")
+	drift.CheckFingerprintFile(t, ".", upstreamDeps...)
 }
 
 func consensusStates() []string {

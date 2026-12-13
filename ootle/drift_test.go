@@ -21,7 +21,7 @@ import (
 // the native Tari resource and unit, and the address codec.
 func TestUpstreamDrift(t *testing.T) {
 	src := drift.Source(t)
-	drift.CheckPackage(t, src, ".")
+	drift.CheckPackage(t, src, ".", upstreamDeps...)
 
 	up := drift.NewUpstream(src)
 	for _, c := range upstreamChecks(t) {
@@ -38,9 +38,66 @@ func TestUpstreamDrift(t *testing.T) {
 }
 
 // TestUpstreamFingerprintsRecorded checks, without a tari-ootle checkout, that
-// the recorded fingerprints cover exactly the marked types.
+// the recorded fingerprints cover exactly the marked types and upstreamDeps.
 func TestUpstreamFingerprintsRecorded(t *testing.T) {
-	drift.CheckFingerprintFile(t, ".")
+	drift.CheckFingerprintFile(t, ".", upstreamDeps...)
+}
+
+// Upstream files whose code decides the JSON form of this package's types.
+const (
+	amountRS       = "crates/template_lib_types/src/amount/amount.rs"
+	amountSerdeRS  = "crates/template_lib_types/src/amount/serde.rs"
+	ootleAddressRS = "crates/ootle_address/src/ootle_address.rs"
+	newtypeSerdeRS = "crates/template_lib_types/src/newtype_serde_macros.rs"
+	componentRS    = "crates/template_lib_types/src/substates/component.rs"
+	resourceRS     = "crates/template_lib_types/src/substates/resource.rs"
+	vaultRS        = "crates/template_lib_types/src/substates/vault.rs"
+	maxBytesRS     = "crates/template_lib_types/src/max_bytes.rs"
+	maxStringRS    = "crates/template_lib_types/src/max_string.rs"
+	serdeHelpersRS = "crates/template_lib_types/src/serde_helpers.rs"
+	hexRS          = "crates/template_lib_types/src/hex.rs"
+	ristrettoRS    = "crates/template_lib_types/src/crypto/ristretto.rs"
+	hash32RS       = "crates/template_lib_types/src/hash.rs"
+)
+
+// upstreamDeps is the upstream code outside the marked definitions that
+// decides the JSON form of this package's types (see drift.Dep): the
+// hand-written serde of Amount, OotleAddress and the identifiers, and what it
+// calls; the serde of the Memo payloads; the key and hash types inside
+// SpendAuthorization.
+var upstreamDeps = []drift.Dep{
+	// Amount: a decimal string (Display), read from a string or a number.
+	{Ref: drift.Ref{Path: amountSerdeRS, Name: "impl:Serialize:Amount"}, Covers: []string{"Amount"}},
+	{Ref: drift.Ref{Path: amountSerdeRS, Name: "impl:Deserialize:Amount"}, Covers: []string{"Amount"}},
+	{Ref: drift.Ref{Path: amountRS, Name: "impl:Display:Amount"}},
+	{Ref: drift.Ref{Path: amountRS, Name: "impl:FromStr:Amount"}},
+	// OotleAddress: its bech32m string (decode_bech32 is compared rule by
+	// rule in upstreamChecks).
+	{Ref: drift.Ref{Path: ootleAddressRS, Name: "mod:serde_impl"}, Covers: []string{"OotleAddress"}},
+	{Ref: drift.Ref{Path: ootleAddressRS, Name: "fn:to_bech32_string"}},
+	// ComponentAddress, ResourceAddress, VaultId: newtype_struct_serde_impl!
+	// writes Display's "<prefix>_<hex>" and reads it with FromStr.
+	{Ref: drift.Ref{Path: newtypeSerdeRS, Name: "macro:newtype_struct_serde_impl"}},
+	{Ref: drift.Ref{Path: componentRS, Name: "call:newtype_struct_serde_impl:ComponentAddress"}, Covers: []string{"ComponentAddress"}},
+	{Ref: drift.Ref{Path: componentRS, Name: "impl:Display:ComponentAddress"}},
+	{Ref: drift.Ref{Path: componentRS, Name: "impl:FromStr:ComponentAddress"}},
+	{Ref: drift.Ref{Path: resourceRS, Name: "call:newtype_struct_serde_impl:ResourceAddress"}, Covers: []string{"ResourceAddress"}},
+	{Ref: drift.Ref{Path: resourceRS, Name: "impl:Display:ResourceAddress"}},
+	{Ref: drift.Ref{Path: resourceRS, Name: "impl:FromStr:ResourceAddress"}},
+	{Ref: drift.Ref{Path: vaultRS, Name: "call:newtype_struct_serde_impl:VaultId"}, Covers: []string{"VaultId"}},
+	{Ref: drift.Ref{Path: vaultRS, Name: "impl:Display:VaultId"}},
+	{Ref: drift.Ref{Path: vaultRS, Name: "impl:FromStr:VaultId"}},
+	// Memo payloads: MaxBytes as bounded hex, MaxString as a string.
+	{Ref: drift.Ref{Path: maxBytesRS, Name: "impl:Serialize:MaxBytes"}},
+	{Ref: drift.Ref{Path: maxBytesRS, Name: "impl:Deserialize:MaxBytes"}},
+	{Ref: drift.Ref{Path: maxStringRS, Name: "impl:Serialize:MaxString"}},
+	{Ref: drift.Ref{Path: maxStringRS, Name: "impl:Deserialize:MaxString"}},
+	{Ref: drift.Ref{Path: serdeHelpersRS, Name: "mod:dynamic_hex"}},
+	{Ref: drift.Ref{Path: hexRS, Name: "file:*"}},
+	// SpendAuthorization's keys and hashes: fixed-length hex.
+	{Ref: drift.Ref{Path: ristrettoRS, Name: "RistrettoPublicKeyBytes"}},
+	{Ref: drift.Ref{Path: hash32RS, Name: "Hash32"}},
+	{Ref: drift.Ref{Path: serdeHelpersRS, Name: "mod:fixed_hex"}, Covers: []string{"crate::serde_helpers::fixed_hex"}},
 }
 
 // upstreamCheck compares values this package hard-codes (have) with what the

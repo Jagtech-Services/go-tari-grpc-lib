@@ -2,9 +2,14 @@ package drift
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -59,8 +64,10 @@ pub struct UtxoInfo {
     pub cache: u8,
 }
 
+#[derive(Serialize)]
 pub struct Base { pub version: u64 }
 
+#[derive(Serialize)]
 pub enum OutputStatus { Unspent, Spent }
 `
 
@@ -274,9 +281,9 @@ func TestStrings(t *testing.T) {
 }
 
 // A Rust struct with hand-written serde impls (tari-ootle's OotleAddress is
-// written as a bech32m string) has no field names on the wire, so only its
-// fingerprint is compared. One that derives serde, directly or under
-// cfg_attr, still has its fields compared.
+// written as a bech32m string) has no field names on the wire, so its fields
+// are not compared (its fingerprint and Deps are). One that derives serde,
+// directly or under cfg_attr, still has its fields compared.
 func TestCompareFieldsOnlyWhenSerdeIsDerived(t *testing.T) {
 	const goAddr = "package sample\n\n// Addr is opaque.\n//\n// Upstream: addr.rs#OotleAddress\ntype Addr struct {\n\tnetwork int\n}\n"
 	const rustStruct = "pub struct OotleAddress {\n    network: Network,\n    account_key: [u8; 32],\n}\n"
@@ -309,4 +316,245 @@ func TestCompareFieldsOnlyWhenSerdeIsDerived(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestItemRefusesDuplicates (TOOL-2): an earlier copy of a definition (kept
+// in a legacy module, or under another cfg) must not stand in for the one the
+// daemon serves. A copy in a #[cfg(test)] module is not a definition.
+func TestItemRefusesDuplicates(t *testing.T) {
+	rust := strings.Replace(rustSrc, `"-,"`, `"-"`, 1)
+	legacy := "pub mod legacy {\n    #[derive(Serialize)]\n    pub struct UtxoInfo { pub address: UtxoAddress }\n}\n"
+	for _, tc := range []struct {
+		name, src string
+		want      string // "" for no difference
+	}{
+		{"one definition", rust, ""},
+		{"test module copy", rust + "#[cfg(test)]\nmod tests {\n    pub struct UtxoInfo { pub other: u8 }\n}\n", ""},
+		{"local helper type", rust + "fn f() { struct UtxoInfo; }\n", ""},
+		{"legacy module first", legacy + strings.Replace(rust, "pub no_tag: i32,", "pub no_tag: i32,\n    pub confirmations: u64,", 1), "defines UtxoInfo 2 times outside tests"},
+		{"cfg alternatives", strings.Replace(rust, "pub struct Base", "#[cfg(feature = \"x\")]\npub struct UtxoInfo { pub a: u8 }\n#[derive(Serialize)]\npub struct Base", 1), "defines UtxoInfo 2 times outside tests"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkgDir, srcDir := setup(t, tc.src)
+			marked, err := ScanPackage(pkgDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			up := NewUpstream(srcDir)
+			d := strings.Join(up.Compare(marked[1]), "\n")
+			_, fpErr := up.Fingerprint(marked[1].Ref)
+			if tc.want == "" {
+				if d != "" || fpErr != nil {
+					t.Errorf("differences %q, fingerprint error %v", d, fpErr)
+				}
+				return
+			}
+			if !strings.Contains(d, tc.want) || fpErr == nil {
+				t.Errorf("differences %q, fingerprint error %v; want %q from both", d, fpErr, tc.want)
+			}
+		})
+	}
+}
+
+// TestCheckPackageDeps (TOOL-1): a type whose JSON form is decided by code
+// outside its definition (a hand-written serde impl, a serde helper) is
+// reported until a Dep covers that code; the Dep's fingerprint is recorded and
+// a change to the code is then reported like a change to a marked type.
+func TestCheckPackageDeps(t *testing.T) {
+	const goSrc = "package sample\n\n// Amount is a decimal string.\n//\n// Upstream: amount.rs#Amount\ntype Amount string\n\n" +
+		"// Hash is hex.\n//\n// Upstream: hash.rs#Hash32\ntype Hash [32]byte\n\n" +
+		"// Pair is a tuple.\n//\n// Upstream: hash.rs#Pair\ntype Pair struct{ A, B uint64 }\n"
+	files := map[string]string{
+		"amount.rs":  "#[derive(Debug, Clone)]\npub struct Amount(u128);\n",
+		"serde.rs":   "impl Serialize for Amount {\n    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_str(&self.to_string()) }\n}\n",
+		"hash.rs":    "#[derive(Serialize, Deserialize)]\npub struct Hash32(#[serde(with = \"crate::serde_helpers::fixed_hex\")] [u8; 32]);\npub type Pair = (Shard, StateVersion);\n",
+		"helpers.rs": "pub mod fixed_hex {\n    pub fn serialize() { bytes_to_hex() }\n}\n",
+		"Cargo.lock": "version = 4\n\n[[package]]\nname = \"time\"\nversion = \"0.3.47\"\n\n[[package]]\nname = \"timer\"\nversion = \"1.0.0\"\n",
+	}
+	pkgDir, srcDir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(pkgDir, "sample.go"), []byte(goSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(srcDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, content := range files {
+		write(name, content)
+	}
+	check := func(deps ...Dep) []string {
+		t.Helper()
+		ft := &fakeT{TB: t}
+		CheckPackage(ft, srcDir, pkgDir, deps...)
+		return ft.errors
+	}
+	record := func(deps ...Dep) {
+		t.Helper()
+		t.Setenv(EnvUpdate, "1")
+		check(deps...)
+		t.Setenv(EnvUpdate, "")
+	}
+
+	// Without deps: the hand-written serde and the helper are reported.
+	record()
+	errs := strings.Join(check(), "\n")
+	for _, want := range []string{
+		`amount.rs#Amount (mirrored by Amount) derives neither Serialize nor Deserialize`,
+		`hash.rs#Hash32 (mirrored by Hash) hands serde to with = "crate::serde_helpers::fixed_hex"`,
+	} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("errors lack %q:\n%s", want, errs)
+		}
+	}
+
+	deps := []Dep{
+		{Ref: Ref{Path: "serde.rs", Name: "impl:Serialize:Amount"}, Covers: []string{"Amount"}},
+		{Ref: Ref{Path: "helpers.rs", Name: "mod:fixed_hex"}, Covers: []string{"crate::serde_helpers::fixed_hex"}},
+		{Ref: Ref{Path: "Cargo.lock", Name: "crate:time"}},
+	}
+	if errs := check(deps...); len(errs) != 3 || !strings.Contains(strings.Join(errs, "\n"), "has no recorded fingerprint") {
+		t.Fatalf("deps before recording: %q, want 3 missing fingerprints", errs)
+	}
+	record(deps...)
+	if errs := check(deps...); len(errs) != 0 {
+		t.Fatalf("errors after recording: %q", errs)
+	}
+	CheckFingerprintFile(t, pkgDir, deps...)
+	ft := &fakeT{TB: t}
+	CheckFingerprintFile(ft, pkgDir)
+	if len(ft.errors) != 3 {
+		t.Errorf("CheckFingerprintFile without the deps: %q, want 3 stale records", ft.errors)
+	}
+
+	// A change to any dependency, or to an alias, is reported.
+	for _, tc := range []struct{ file, old, new, want string }{
+		{"serde.rs", "s.serialize_str(&self.to_string())", "s.serialize_str(&format!(\"{:#x}\", self.0))", "serde.rs#impl:Serialize:Amount (a dependency covering Amount) changed upstream"},
+		{"helpers.rs", "bytes_to_hex()", "bytes_to_base64()", "helpers.rs#mod:fixed_hex (a dependency covering crate::serde_helpers::fixed_hex) changed upstream"},
+		{"Cargo.lock", "version = \"0.3.47\"", "version = \"0.4.0\"", "Cargo.lock#crate:time (a dependency) changed upstream"},
+		{"hash.rs", "(Shard, StateVersion)", "(Shard, StateVersion, Epoch)", "hash.rs#Pair (mirrored by Pair) changed upstream"},
+		{"serde.rs", "impl Serialize for Amount", "impl Serialize for Other", "serde.rs#impl:Serialize:Amount (a dependency covering Amount): serde.rs: nothing matches"},
+	} {
+		write(tc.file, strings.Replace(files[tc.file], tc.old, tc.new, 1))
+		errs := check(deps...)
+		if len(errs) != 1 || !strings.Contains(errs[0], tc.want) {
+			t.Errorf("%s changed: errors %q, want one containing %q", tc.file, errs, tc.want)
+		}
+		write(tc.file, files[tc.file])
+	}
+
+	// A dependency no longer listed is a stale record.
+	if errs := check(deps[:2]...); len(errs) != 1 || !strings.Contains(errs[0], "Cargo.lock#crate:time has a recorded fingerprint but no Go type mirrors it and no Dep lists it") {
+		t.Errorf("dropped dep: %q", errs)
+	}
+}
+
+// TestUpstreamTestsRunInDriftScript (DOC-7): every test that needs a
+// tari-ootle checkout (it calls drift.Source or reads OOTLE_UPSTREAM_SRC)
+// runs in scripts/check-ootle-drift.sh, which is the only place that sets
+// one: its name matches the script's -run pattern, or a test that does
+// refers to it. Otherwise it is skipped everywhere and checks nothing.
+func TestUpstreamTestsRunInDriftScript(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "check-ootle-drift.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`go test [^\n]*-run '([^']+)'[^\n]*\./ootle/\.\.\.`).FindSubmatch(script)
+	if m == nil {
+		t.Fatal("scripts/check-ootle-drift.sh: no `go test -run '...' ./ootle/...` line")
+	}
+	run := regexp.MustCompile(string(m[1]))
+	needing := 0
+	missed := upstreamTestsNotRun(t, filepath.Join("..", ".."), run, &needing)
+	if needing < 4 {
+		t.Fatalf("found only %d tests that need a checkout; the scan is broken", needing)
+	}
+	for _, name := range missed {
+		t.Errorf("%s needs a tari-ootle checkout but scripts/check-ootle-drift.sh never runs it: call it from the package's TestUpstreamDrift, or rename it to match %q", name, run)
+	}
+}
+
+// upstreamTestsNotRun returns the test functions under root that need a
+// tari-ootle checkout and that no test matching run reaches (by referring to
+// it, directly or through another function of its package), counting in
+// *needing those that need one.
+func upstreamTestsNotRun(t *testing.T, root string, run *regexp.Regexp, needing *int) []string {
+	t.Helper()
+	var missed []string
+	err := filepath.WalkDir(root, func(dir string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+		fset := token.NewFileSet()
+		pkgs, err := parser.ParseDir(fset, dir, func(fi os.FileInfo) bool { return strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+		if err != nil {
+			return err
+		}
+		for _, pkg := range pkgs {
+			funcs := map[string]*ast.FuncDecl{}
+			for _, f := range pkg.Files {
+				for _, decl := range f.Decls {
+					if fd, ok := decl.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Body != nil {
+						funcs[fd.Name.Name] = fd
+					}
+				}
+			}
+			reached := map[string]bool{}
+			var reach func(name string)
+			reach = func(name string) {
+				fd, ok := funcs[name]
+				if !ok || reached[name] {
+					return
+				}
+				reached[name] = true
+				ast.Inspect(fd.Body, func(n ast.Node) bool {
+					if id, ok := n.(*ast.Ident); ok {
+						reach(id.Name)
+					}
+					return true
+				})
+			}
+			for name := range funcs {
+				if strings.HasPrefix(name, "Test") && run.MatchString(name) {
+					reach(name)
+				}
+			}
+			for name, fd := range funcs {
+				if needsUpstream(fd) {
+					*needing++
+					if !reached[name] {
+						rel, _ := filepath.Rel(root, dir)
+						missed = append(missed, "ootle/"+filepath.ToSlash(rel)+": "+name)
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(missed)
+	return missed
+}
+
+// needsUpstream reports whether a function calls drift.Source or reads
+// OOTLE_UPSTREAM_SRC.
+func needsUpstream(fd *ast.FuncDecl) bool {
+	found := false
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			if x, ok := n.X.(*ast.Ident); ok && x.Name == "drift" && (n.Sel.Name == "Source" || n.Sel.Name == "EnvSource") {
+				found = true
+			}
+		case *ast.BasicLit:
+			if n.Kind == token.STRING && strings.Contains(n.Value, EnvSource) {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }

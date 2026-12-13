@@ -12,9 +12,16 @@
 #     the Rust definition, and its fingerprint with the one recorded when the
 #     type was last reviewed (testdata/upstream-fingerprints.txt), so a changed
 #     field type or serde attribute is caught even when the names still match;
+#   - the upstream code outside those definitions that decides their JSON form
+#     (hand-written serde impls, serde helpers, macros; each package's
+#     drift_test.go lists it as drift.Deps), by fingerprint;
 #   - the walletd and validator-node method tables with the daemons' JSON-RPC
 #     dispatch tables, and the indexer route table with its REST router;
 #   - address HRPs, network bytes and memo limits with their definitions.
+#
+# Every test that needs the checkout must be a TestUpstreamDrift* test or be
+# called from one: ootle/internal/drift's TestUpstreamTestsRunInDriftScript
+# checks that against the -run pattern below.
 #
 # Run it against each new tari-ootle release BEFORE upgrading the daemons a
 # payment system talks to. A clean run means the wire formats this library

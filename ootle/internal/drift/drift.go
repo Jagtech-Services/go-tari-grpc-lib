@@ -7,17 +7,30 @@
 //
 //	// Upstream: clients/wallet_daemon_client/src/types.rs#UtxoInfo
 //
-// (the path is relative to the tari-ootle repository root). For each marked
-// type the check reports:
+// (the path is relative to the tari-ootle repository root; the name is a
+// struct, enum or type alias). For each marked type the check reports:
 //
 //   - a struct whose JSON field names differ from the Rust struct's serde
-//     names, in either direction, when the Rust struct derives serde (one
-//     with hand-written serde impls, such as OotleAddress, has no field names
-//     on the wire and is covered by its fingerprint alone);
+//     names, in either direction, when the Rust struct derives serde;
 //   - a string type whose constants differ from a Rust enum's unit variants;
 //   - any change to the Rust definition since the fingerprint recorded in the
 //     package's testdata/upstream-fingerprints.txt, which catches changed field
-//     types and serde attributes that names alone do not show.
+//     types and serde attributes that names alone do not show;
+//   - a definition that is missing, or defined more than once outside tests
+//     (the check cannot tell which one the daemon serves).
+//
+// A definition's fingerprint covers its own text only: attributes, generics
+// and body. The JSON form of a type often depends on other code as well: a
+// hand-written Serialize or Deserialize impl (OotleAddress, Amount), a macro
+// that writes one (newtype_struct_serde_impl!), a helper module named by
+// #[serde(with = ...)], or a field type that no Go type mirrors. Each
+// package's drift test lists that code as Deps, selected by name (see
+// rustsrc.File.Select for the forms), and its fingerprint is recorded and
+// compared like a marked type's. The check fails when a marked type derives
+// neither Serialize nor Deserialize, or names a serde helper (with,
+// serialize_with, deserialize_with, from, try_from, into), and no Dep covers
+// it. Code reached only from a Dep's code (a Display impl that a Serialize
+// impl calls, a field type's own serde) is covered only if it is listed too.
 //
 // After reviewing a reported change and updating the Go type, re-record the
 // fingerprints with OOTLE_DRIFT_UPDATE=1.
@@ -59,8 +72,27 @@ const (
 type Ref struct {
 	// Path is the source file, relative to the tari-ootle repository root.
 	Path string
-	// Name is the struct or enum name.
+	// Name is the struct, enum or type alias name, or (in a Dep) a selector
+	// containing a colon: one of rustsrc.File.Select's, or crate:NAME, the
+	// [[package]] entries of crate NAME in a Cargo.lock.
 	Name string
+}
+
+// isSelector reports whether the name is a selector rather than a type name.
+func (r Ref) isSelector() bool { return strings.Contains(r.Name, ":") }
+
+// Dep is upstream code, outside any marked definition, that decides the JSON
+// form of a mirrored type: a hand-written serde impl, a serde helper module, a
+// macro and its invocation, an unmarked field type or alias, a crate version.
+// Its fingerprint is recorded with the marked types'.
+type Dep struct {
+	Ref Ref
+	// Covers lists what the code decides, as written upstream: the names of
+	// the types whose serde it writes and the serde helper paths (as in
+	// #[serde(with = "...")]) it implements. CheckPackage requires every
+	// marked type without derived serde, and every helper a marked type
+	// names, to be covered.
+	Covers []string
 }
 
 func (r Ref) String() string { return r.Path + "#" + r.Name }
@@ -295,18 +327,23 @@ func (u *Upstream) File(path string) (*rustsrc.File, error) {
 	return f, nil
 }
 
-// Item returns the first definition of ref (a later one is usually a test
-// module's).
+// Item returns the definition of ref: the only module-level struct, enum or
+// type alias of that name outside tests. A name defined twice (in two
+// modules, or under different cfg conditions) is an error, since the check
+// cannot tell which definition the daemon serves.
 func (u *Upstream) Item(ref Ref) (*rustsrc.Item, error) {
 	f, err := u.File(ref.Path)
 	if err != nil {
 		return nil, err
 	}
-	items := f.Lookup(ref.Name)
-	if len(items) == 0 {
+	items := f.Definitions(ref.Name)
+	switch len(items) {
+	case 0:
 		return nil, fmt.Errorf("%s no longer defines %s", ref.Path, ref.Name)
+	case 1:
+		return items[0], nil
 	}
-	return items[0], nil
+	return nil, fmt.Errorf("%s defines %s %d times outside tests; the check cannot tell which one the daemon serves", ref.Path, ref.Name, len(items))
 }
 
 // wireNames returns the serde names of a struct's fields, flattening
@@ -338,9 +375,108 @@ func (u *Upstream) wireNames(path string, it *rustsrc.Item, depth int) ([]string
 
 // Fingerprint returns the fingerprint of ref's definition, combined with those
 // of the #[serde(flatten)] fields it pulls in from the same file, whose fields
-// are part of its wire form.
+// are part of its wire form. For a selector it is the fingerprint of the
+// selected code.
 func (u *Upstream) Fingerprint(ref Ref) (string, error) {
+	if ref.isSelector() {
+		return u.selectionFingerprint(ref)
+	}
 	return u.fingerprint(ref, 0)
+}
+
+// selectionFingerprint is a short digest of the code a selector names,
+// comments and formatting excluded.
+func (u *Upstream) selectionFingerprint(ref Ref) (string, error) {
+	var texts []string
+	if kind, name, _ := strings.Cut(ref.Name, ":"); kind == "crate" {
+		b, err := os.ReadFile(filepath.Join(u.root, filepath.FromSlash(ref.Path)))
+		if err != nil {
+			return "", err
+		}
+		texts = lockPackages(string(b), name)
+		if len(texts) == 0 {
+			return "", fmt.Errorf("%s has no package %q", ref.Path, name)
+		}
+	} else {
+		f, err := u.File(ref.Path)
+		if err != nil {
+			return "", err
+		}
+		if texts, err = f.Select(ref.Name); err != nil {
+			return "", fmt.Errorf("%s: %w", ref.Path, err)
+		}
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00", ref.Name)
+	for _, t := range texts {
+		fmt.Fprintf(h, "%s\x00", t)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16], nil
+}
+
+// lockPackages returns the [[package]] entries of a Cargo.lock that name
+// crate name, each with its lines trimmed.
+func lockPackages(lock, name string) []string {
+	var out []string
+	for _, entry := range strings.Split(lock, "[[package]]") {
+		var lines []string
+		for _, l := range strings.Split(entry, "\n") {
+			if l = strings.TrimSpace(l); l != "" {
+				lines = append(lines, l)
+			}
+		}
+		if len(lines) > 0 && lines[0] == "name = "+strconv.Quote(name) {
+			out = append(out, strings.Join(lines, "\n"))
+		}
+	}
+	return out
+}
+
+// serdeHelperRE matches the serde arguments that hand a field's or a type's
+// (de)serialization to other code.
+var serdeHelperRE = regexp.MustCompile(`^(with|serialize_with|deserialize_with|from|try_from|into)\s*=\s*"([^"]+)"$`)
+
+// Uncovered returns what the JSON form of a marked type (or a Dep that names
+// a type) depends on outside its definition that no Dep covers: the type
+// itself when it derives neither Serialize nor Deserialize (its serde is
+// hand-written or generated by a macro), and every serde helper that it or a
+// type it flattens names.
+func (u *Upstream) Uncovered(what string, ref Ref, deps []Dep) []string {
+	covered := map[string]bool{}
+	for _, d := range deps {
+		for _, c := range d.Covers {
+			covered[c] = true
+		}
+	}
+	var out []string
+	seen := map[string]bool{}
+	var walk func(ref Ref, depth int)
+	walk = func(ref Ref, depth int) {
+		if seen[ref.Name] || depth > 8 {
+			return
+		}
+		seen[ref.Name] = true
+		it, err := u.Item(ref)
+		if err != nil {
+			return // reported by Compare or the fingerprint check
+		}
+		if it.Kind != "type" && !derivesSerde(it) && !covered[it.Name] {
+			out = append(out, fmt.Sprintf("%s (%s) derives neither Serialize nor Deserialize: list the code that writes its JSON as a drift.Dep covering %q", ref, what, it.Name))
+		}
+		for _, arg := range it.SerdeArgs() {
+			if m := serdeHelperRE.FindStringSubmatch(arg); m != nil && !covered[m[2]] {
+				out = append(out, fmt.Sprintf("%s (%s) hands serde to %s = %q: list that code as a drift.Dep covering %q", ref, what, m[1], m[2], m[2]))
+			}
+		}
+		for _, f := range it.Fields {
+			if f.Serde.Flatten && it.Kind == "struct" {
+				walk(Ref{Path: ref.Path, Name: baseType(f.Type)}, depth+1)
+			}
+		}
+	}
+	walk(ref, 0)
+	sort.Strings(out)
+	return out
 }
 
 func (u *Upstream) fingerprint(ref Ref, depth int) (string, error) {
@@ -414,8 +550,8 @@ func (u *Upstream) Compare(m Marked) []string {
 		}
 		diffs = append(diffs, setDiff(m.GoName, m.Ref, "variant", m.Consts, units)...)
 	}
-	// Anything else (hand-written serde, tagged enums, newtypes) is covered by
-	// the fingerprint.
+	// Anything else (tagged enums, newtypes, aliases) is covered by the
+	// fingerprint; hand-written serde and serde helpers by Deps (Uncovered).
 	return diffs
 }
 
@@ -489,11 +625,50 @@ func WriteFingerprints(path string, fps map[Ref]string) error {
 	return os.WriteFile(path, []byte(b.String()), 0o644)
 }
 
+// tracked is a recorded upstream definition: a marked type's or a Dep's.
+type tracked struct {
+	ref Ref
+	// label says what depends on it, for messages.
+	label string
+	// marked reports a marked type's definition (Compare checks it).
+	marked bool
+}
+
+// trackedRefs lists the marked types of a package followed by its deps, each
+// ref once. It fails on a malformed Dep.
+func trackedRefs(marked []Marked, deps []Dep) ([]tracked, error) {
+	var out []tracked
+	seen := map[Ref]bool{}
+	for _, m := range marked {
+		if !seen[m.Ref] {
+			seen[m.Ref] = true
+			out = append(out, tracked{ref: m.Ref, label: "mirrored by " + m.GoName, marked: true})
+		}
+	}
+	for _, d := range deps {
+		if d.Ref.Path == "" || d.Ref.Name == "" || strings.ContainsAny(d.Ref.Path+d.Ref.Name, " \t\n#") {
+			return nil, fmt.Errorf("drift: malformed Dep %q", d.Ref)
+		}
+		if !seen[d.Ref] {
+			seen[d.Ref] = true
+			label := "a dependency"
+			if len(d.Covers) > 0 {
+				label += " covering " + strings.Join(d.Covers, ", ")
+			}
+			out = append(out, tracked{ref: d.Ref, label: label})
+		}
+	}
+	return out, nil
+}
+
 // CheckPackage runs every check for the Go package in dir (normally ".")
-// against the checkout at src, reporting each difference as a test error. With
+// against the checkout at src, reporting each difference as a test error:
+// the marked types, the deps (code outside the marked definitions that
+// decides their JSON form) and whether the deps cover every marked type
+// without derived serde and every serde helper the marked types name. With
 // OOTLE_DRIFT_UPDATE=1 it records the current fingerprints instead of
-// comparing them (field and variant differences are still reported).
-func CheckPackage(t testing.TB, src, dir string) {
+// comparing them (the other differences are still reported).
+func CheckPackage(t testing.TB, src, dir string, deps ...Dep) {
 	t.Helper()
 	marked, err := ScanPackage(dir)
 	if err != nil {
@@ -502,14 +677,34 @@ func CheckPackage(t testing.TB, src, dir string) {
 	if len(marked) == 0 {
 		t.Fatalf("no Go type in %s carries an Upstream marker", dir)
 	}
+	all, err := trackedRefs(marked, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
 	up := NewUpstream(src)
-	current := map[Ref]string{}
 	for _, m := range marked {
 		for _, d := range up.Compare(m) {
 			t.Error(d)
 		}
-		if fp, err := up.Fingerprint(m.Ref); err == nil {
-			current[m.Ref] = fp
+		for _, d := range up.Uncovered("mirrored by "+m.GoName, m.Ref, deps) {
+			t.Error(d)
+		}
+	}
+	current := map[Ref]string{}
+	for _, tr := range all {
+		fp, err := up.Fingerprint(tr.ref)
+		if err != nil {
+			if !tr.marked { // a marked type's error is reported by Compare
+				t.Errorf("%s (%s): %v", tr.ref, tr.label, err)
+			}
+			continue
+		}
+		current[tr.ref] = fp
+		if !tr.marked && !tr.ref.isSelector() {
+			// A Dep that names a type: its own serde must be covered too.
+			for _, d := range up.Uncovered(tr.label, tr.ref, deps) {
+				t.Error(d)
+			}
 		}
 	}
 	fpPath := filepath.Join(dir, FingerprintFile)
@@ -524,36 +719,39 @@ func CheckPackage(t testing.TB, src, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range marked {
-		got, ok := current[m.Ref]
+	known := map[Ref]bool{}
+	for _, tr := range all {
+		known[tr.ref] = true
+		got, ok := current[tr.ref]
 		if !ok {
-			continue // already reported by Compare
+			continue // already reported
 		}
-		want, ok := recorded[m.Ref]
+		want, ok := recorded[tr.ref]
 		switch {
 		case !ok:
-			t.Errorf("%s (mirrored by %s) has no recorded fingerprint; review it and run with %s=1", m.Ref, m.GoName, EnvUpdate)
+			t.Errorf("%s (%s) has no recorded fingerprint; review it and run with %s=1", tr.ref, tr.label, EnvUpdate)
 		case got != want:
-			t.Errorf("%s (mirrored by %s) changed upstream since it was last reviewed; compare its definition with the Go type, then run with %s=1", m.Ref, m.GoName, EnvUpdate)
+			t.Errorf("%s (%s) changed upstream since it was last reviewed; compare it with the Go types that depend on it, then run with %s=1", tr.ref, tr.label, EnvUpdate)
 		}
 	}
-	marks := map[Ref]bool{}
-	for _, m := range marked {
-		marks[m.Ref] = true
-	}
 	for r := range recorded {
-		if !marks[r] {
-			t.Errorf("%s has a recorded fingerprint but no Go type mirrors it any more; run with %s=1", r, EnvUpdate)
+		if !known[r] {
+			t.Errorf("%s has a recorded fingerprint but no Go type mirrors it and no Dep lists it any more; run with %s=1", r, EnvUpdate)
 		}
 	}
 }
 
 // CheckFingerprintFile checks, without any upstream source, that the recorded
-// fingerprints cover exactly the marked types in dir. It runs in every test
-// run, so a new marker cannot be committed without its fingerprint.
-func CheckFingerprintFile(t testing.TB, dir string) {
+// fingerprints cover exactly the marked types in dir and deps. It runs in
+// every test run, so a new marker or Dep cannot be committed without its
+// fingerprint.
+func CheckFingerprintFile(t testing.TB, dir string, deps ...Dep) {
 	t.Helper()
 	marked, err := ScanPackage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := trackedRefs(marked, deps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,16 +759,16 @@ func CheckFingerprintFile(t testing.TB, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	marks := map[Ref]bool{}
-	for _, m := range marked {
-		marks[m.Ref] = true
-		if _, ok := recorded[m.Ref]; !ok {
-			t.Errorf("%s (mirrored by %s) has no recorded fingerprint; run scripts/check-ootle-drift.sh with %s=1", m.Ref, m.GoName, EnvUpdate)
+	known := map[Ref]bool{}
+	for _, tr := range all {
+		known[tr.ref] = true
+		if _, ok := recorded[tr.ref]; !ok {
+			t.Errorf("%s (%s) has no recorded fingerprint; run scripts/check-ootle-drift.sh with %s=1", tr.ref, tr.label, EnvUpdate)
 		}
 	}
 	for r := range recorded {
-		if !marks[r] {
-			t.Errorf("%s has a recorded fingerprint but no Go type mirrors it", r)
+		if !known[r] {
+			t.Errorf("%s has a recorded fingerprint but no Go type mirrors it and no Dep lists it", r)
 		}
 	}
 }

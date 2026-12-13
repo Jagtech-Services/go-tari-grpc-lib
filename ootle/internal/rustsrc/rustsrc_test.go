@@ -259,10 +259,11 @@ func TestUnreadableItemsAreSkipped(t *testing.T) {
 	}
 }
 
-// TestUpstreamSources parses the real upstream client type files when a
-// tari-ootle checkout is available (OOTLE_UPSTREAM_SRC), checking a few
-// definitions whose shape is known.
-func TestUpstreamSources(t *testing.T) {
+// TestUpstreamDriftSources parses the real upstream client type files when a
+// tari-ootle checkout is available (OOTLE_UPSTREAM_SRC, set by
+// scripts/check-ootle-drift.sh, which runs the TestUpstreamDrift tests),
+// checking a few definitions whose shape is known.
+func TestUpstreamDriftSources(t *testing.T) {
 	root := os.Getenv("OOTLE_UPSTREAM_SRC")
 	if root == "" {
 		t.Skip("OOTLE_UPSTREAM_SRC is not set")
@@ -302,5 +303,247 @@ func TestUpstreamSources(t *testing.T) {
 		if f := read(rel); len(f.Items) == 0 {
 			t.Errorf("%s: no items", rel)
 		}
+	}
+}
+
+const selectSample = `
+#![allow(dead_code)]
+use serde::{Deserialize, Serialize};
+
+/// The pair a client sends.
+pub type ShardStateVersion = (Shard, StateVersion);
+pub(crate) type Map<K> where K: Ord = BTreeMap<K, Vec<[u8; 32]>>;
+
+pub trait Codec {
+    type Item;
+    type Error: Display;
+}
+
+#[derive(Debug)]
+pub struct Amount(u128);
+
+impl FromStr for Amount {
+    type Err = ParseIntError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> { Ok(Self(u128::from_str(s)?)) }
+}
+
+impl fmt::Display for Amount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.0) }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, const N: usize> serde::Deserialize<'de> for Amount {
+    fn deserialize<D>(d: D) -> Result<Self, D::Error> where D: serde::Deserializer<'de> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor { type Value = Amount; }
+        d.deserialize_any(Visitor)
+    }
+}
+
+#[cfg(feature = "serde")]
+mod serde_impl {
+    use super::*;
+    impl Serialize for Amount {
+        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_str(&self.to_string()) }
+    }
+}
+
+pub mod fixed_hex {
+    pub fn serialize<S: Serializer, T: AsRef<[u8]>>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+        let pad: [u8; 2] = [b'{', b'}'];
+        s.serialize_str(&bytes_to_hex(v.as_ref()))
+    }
+    pub fn deserialize(x: [u8; 4]) -> u8 { x[0] }
+}
+
+#[macro_export]
+macro_rules! newtype_struct_serde_impl {
+    ($ty:ident, $inner:ty) => { impl serde::Serialize for $ty {} };
+}
+
+crate::newtype_struct_serde_impl!(ComponentAddress, BorTag<ObjectKey, TAG>);
+newtype_struct_serde_impl!(VaultId, BorTag<ObjectKey, TAG>);
+
+pub mod legacy {
+    pub struct Amount(u64);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    pub type ShardStateVersion = u8;
+    pub struct Amount(u8);
+    impl Serialize for Amount {}
+    fn to_bech32_string() {}
+    newtype_struct_serde_impl!(ComponentAddress, u8);
+    pub mod fixed_hex {}
+}
+
+pub fn to_bech32_string(&self) -> String { encode(self) }
+`
+
+func parseSelectSample(t *testing.T) *File {
+	t.Helper()
+	f, err := Parse(selectSample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// TestTypeAliases: a type alias is an item whose body is the aliased type, so
+// a Go type can mirror it and its fingerprint covers what it aliases.
+// Associated types are local to their impl or trait.
+func TestTypeAliases(t *testing.T) {
+	f := parseSelectSample(t)
+	if len(f.Skipped) != 0 {
+		t.Errorf("Skipped = %q", f.Skipped)
+	}
+	defs := f.Definitions("ShardStateVersion")
+	if len(defs) != 1 {
+		t.Fatalf("ShardStateVersion defined %d times outside tests, want 1", len(defs))
+	}
+	ssv := defs[0]
+	if ssv.Kind != "type" || ssv.Shape != "alias" || ssv.Body != "(Shard, StateVersion)" {
+		t.Errorf("ShardStateVersion = %+v", ssv)
+	}
+	if m := f.Definitions("Map"); len(m) != 1 || m[0].Body != "BTreeMap<K, Vec<[u8; 32]>>" || m[0].Generics != "<K>" {
+		t.Errorf("Map = %+v", m)
+	}
+	for _, name := range []string{"Item", "Error"} {
+		if got := f.Lookup(name); len(got) != 0 {
+			t.Errorf("trait declaration %s read as an alias: %+v", name, got)
+		}
+	}
+	for _, name := range []string{"Err", "Value"} {
+		got := f.Lookup(name)
+		if len(got) != 1 || !got[0].Local || len(f.Definitions(name)) != 0 {
+			t.Errorf("associated type %s: Lookup %+v, want one local item", name, got)
+		}
+	}
+	changed, err := Parse(strings.Replace(selectSample, "(Shard, StateVersion);", "(Shard, StateVersion, Epoch);", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.Definitions("ShardStateVersion")[0].Fingerprint() == ssv.Fingerprint() {
+		t.Error("changing the aliased type kept the fingerprint")
+	}
+}
+
+// TestDefinitions: copies in #[cfg(test)] modules and types local to a
+// function are not definitions; a second module-level copy is.
+func TestDefinitions(t *testing.T) {
+	f := parseSelectSample(t)
+	if got := len(f.Lookup("Amount")); got != 3 {
+		t.Errorf("Lookup(Amount) = %d items, want 3", got)
+	}
+	if got := len(f.Definitions("Amount")); got != 2 {
+		t.Errorf("Definitions(Amount) = %d, want 2 (the module-level one and legacy::Amount)", got)
+	}
+	if v := f.Lookup("Visitor"); len(v) != 1 || !v[0].Local || len(f.Definitions("Visitor")) != 0 {
+		t.Errorf("Visitor (local to a fn) = %+v", v)
+	}
+	for _, it := range f.Lookup("Amount") {
+		if it.Body == "u8" && !it.InTest {
+			t.Error("the test module's Amount is not InTest")
+		}
+	}
+	direct, err := Parse("#[cfg(test)]\npub struct A;\npub struct A;\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(direct.Definitions("A")); got != 1 {
+		t.Errorf("a #[cfg(test)] struct counted as a definition: %d", got)
+	}
+}
+
+// TestSelect: each selector form picks the code it names, with its
+// attributes, outside test-only code, and an empty selection is an error.
+func TestSelect(t *testing.T) {
+	f := parseSelectSample(t)
+	for sel, want := range map[string][]string{
+		"impl:FromStr:Amount":     {"impl FromStr for Amount { type Err = ParseIntError; fn from_str"},
+		"impl:Display:Amount":     {"impl fmt::Display for Amount {"},
+		"impl:Deserialize:Amount": {"#[cfg(feature = \"serde\")] impl<'de, const N: usize> serde::Deserialize<'de> for Amount {"},
+		"impl:Serialize:Amount":   {"impl Serialize for Amount { fn serialize"},
+		"mod:serde_impl":          {"#[cfg(feature = \"serde\")] mod serde_impl { use super::*; impl Serialize for Amount"},
+		"mod:fixed_hex":           {"pub mod fixed_hex { pub fn serialize"},
+		"fn:to_bech32_string":     {"pub fn to_bech32_string(&self) -> String { encode(self) }"},
+		// Every fn of the name: the impl's method and the module's.
+		"fn:deserialize": {"fn deserialize<D>(d: D)", "pub fn deserialize(x: [u8; 4]) -> u8 { x[0] }"},
+		"macro:newtype_struct_serde_impl": {
+			"#[macro_export] macro_rules! newtype_struct_serde_impl { ($ty:ident, $inner:ty) => { impl serde::Serialize for $ty {} }; }",
+		},
+		"call:newtype_struct_serde_impl:ComponentAddress": {"crate::newtype_struct_serde_impl!(ComponentAddress, BorTag<ObjectKey, TAG>)"},
+		"call:newtype_struct_serde_impl:VaultId":          {"newtype_struct_serde_impl!(VaultId, BorTag<ObjectKey, TAG>)"},
+	} {
+		got, err := f.Select(sel)
+		if err != nil {
+			t.Errorf("%s: %v", sel, err)
+			continue
+		}
+		if len(got) != len(want) {
+			t.Errorf("%s selected %d pieces, want %d: %q", sel, len(got), len(want), got)
+			continue
+		}
+		for i := range want {
+			if !strings.HasPrefix(got[i], want[i]) {
+				t.Errorf("%s = %q\nwant a piece starting %q", sel, got[i], want[i])
+			}
+		}
+	}
+	// The whole file, without the test module.
+	whole, err := f.Select("file:*")
+	if err != nil || len(whole) != 1 || strings.Contains(whole[0], "mod tests") || !strings.Contains(whole[0], "pub mod legacy") {
+		t.Errorf("file:* = %q, %v", whole, err)
+	}
+	for _, sel := range []string{
+		"impl:Serialize:Missing", "fn:missing", "mod:tests", "call:newtype_struct_serde_impl:ResourceAddress",
+		"macro:other", "impl:Amount", "impl::Amount", "file:x", "nokind", "struct:Amount",
+	} {
+		if got, err := f.Select(sel); err == nil {
+			t.Errorf("Select(%q) = %q, want an error", sel, got)
+		}
+	}
+	// A change to the selected code, its attributes included, changes the
+	// text; a comment does not.
+	sel := func(src, s string) string {
+		t.Helper()
+		f, err := Parse(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.Select(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(got, "\n")
+	}
+	base := sel(selectSample, "mod:serde_impl")
+	if sel(strings.Replace(selectSample, "use super::*;\n    impl Serialize", "use super::*; // note\n    impl Serialize", 1), "mod:serde_impl") != base {
+		t.Error("a comment changed mod:serde_impl")
+	}
+	if sel(strings.Replace(selectSample, "#[cfg(feature = \"serde\")]\nmod serde_impl", "#[cfg(feature = \"never\")]\nmod serde_impl", 1), "mod:serde_impl") == base {
+		t.Error("an attribute change kept mod:serde_impl")
+	}
+	if sel(strings.Replace(selectSample, "s.serialize_str(&self.to_string())", "s.serialize_str(&format!(\"{:#x}\", self.0))", 1), "impl:Serialize:Amount") == sel(selectSample, "impl:Serialize:Amount") {
+		t.Error("a changed Serialize impl kept its text")
+	}
+}
+
+func TestSerdeArgs(t *testing.T) {
+	f, err := Parse(`#[derive(Serialize)]
+#[serde(try_from = "String")]
+pub enum KeyId {
+    Derived { #[cfg_attr(feature = "serde", serde(deserialize_with = "ootle_serde::str_number::deserialize"))] index: u64 },
+    Raw(#[serde(with = "crate::serde_helpers::fixed_hex")] [u8; 32]),
+}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := one(t, f, "KeyId").SerdeArgs()
+	want := []string{`try_from = "String"`, `deserialize_with = "ootle_serde::str_number::deserialize"`, `with = "crate::serde_helpers::fixed_hex"`}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("SerdeArgs = %q, want %q", got, want)
 	}
 }

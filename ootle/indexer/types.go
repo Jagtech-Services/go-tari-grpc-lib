@@ -24,7 +24,10 @@ const MaxSubstatesPerFetch = 20
 type GetSubstateRequest struct {
 	// Version asks for a specific version; nil asks for the latest.
 	Version *uint64 `json:"version"`
-	// LocalSearchOnly answers from the indexer's cache only, unverified.
+	// LocalSearchOnly answers from the indexer's cache only, unverified. A
+	// 404 (IsNotFound) then means only that this indexer holds no cached
+	// copy (of the version asked for), not that the substate does not exist
+	// or is down.
 	LocalSearchOnly bool `json:"local_search_only,omitempty"`
 	// IncludeProof asks for the proof that the value (or its being down) was
 	// committed. The indexer must verify proofs; it cannot be combined with
@@ -616,6 +619,8 @@ func (p *TagAndNonce) UnmarshalJSON(data []byte) error {
 func (p TagAndNonce) MarshalJSON() ([]byte, error) { return json.Marshal([]any{p.Tag, p.PublicNonce}) }
 
 // ShardStateVersion is upstream's (Shard, StateVersion) tuple.
+//
+// Upstream: clients/tari_indexer_client/src/types.rs#ShardStateVersion
 type ShardStateVersion struct {
 	Shard        uint32
 	StateVersion uint64
