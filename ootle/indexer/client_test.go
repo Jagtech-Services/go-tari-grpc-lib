@@ -330,6 +330,12 @@ func routeCases(t *testing.T) []routeCase {
 			call: func(ctx context.Context, c *Client) (any, error) {
 				return c.ListTemplateCatalogue(ctx, ListTemplateCatalogueRequest{NameFilter: ptr("Count"), Limit: ptr(uint64(2))})
 			}},
+		// The next page: after is a template address, sent as 64 hex
+		// characters (upstream Option<TemplateAddress>, a Hash32).
+		{name: "template catalogue after", method: "GET", path: "/templates/catalogue", query: "after=" + hexTemplate + "&limit=2", fixture: "templates_catalogue.json",
+			call: func(ctx context.Context, c *Client) (any, error) {
+				return c.ListTemplateCatalogue(ctx, ListTemplateCatalogueRequest{After: &tmpl, Limit: ptr(uint64(2))})
+			}},
 		{name: "template catalogue entry", method: "GET", path: "/templates/catalogue/" + hexTemplate, fixture: "template_catalogue_entry.json",
 			call: func(ctx context.Context, c *Client) (any, error) { return c.GetTemplateCatalogueEntry(ctx, tmpl) }},
 		{name: "template definition", method: "GET", path: "/templates/" + hexTemplate, fixture: "template_definition.json",
