@@ -43,11 +43,24 @@ var ErrNotSent = jsonrpc.ErrNotSent
 // most once, a replacement spending other inputs may commit as well.
 //
 // Reconcile by transaction id with GetTransactionResult, but only a Finalized
-// answer settles it. After a 400 in particular, the indexer has recorded the
-// transaction as Rejected, and GetTransactionResult reports that local,
-// non-final record (see TransactionRejected) while an earlier committee
-// member may still sequence it. Until the transaction is Finalized or its
-// max_epoch has passed, a replacement must spend the same inputs.
+// Commit settles it, and only as far as its execution result says (a Commit
+// includes a fee-only commit: see TransactionFinalized). A Finalized Abort
+// does not settle it before the transaction's max_epoch has passed: an abort
+// commits nothing, and consensus sequences the same transaction again when
+// it is resubmitted (by anyone holding its bytes) until the network's
+// current epoch is past its max_epoch, so it can still commit. After a 400
+// in particular, the indexer has recorded the transaction as Rejected, and
+// GetTransactionResult reports that local, non-final record (see
+// TransactionRejected) while an earlier committee member may still sequence
+// it. Until the transaction has a Finalized Commit or its max_epoch has
+// passed, a replacement must spend the same inputs.
+//
+// The indexer remembers up to 4096 finalized results it has verified, aborts
+// included, answers from them without asking the committee again, and does
+// not drop one when the transaction is sequenced again, so it can keep
+// answering Abort after a later attempt committed. Once max_epoch has
+// passed, confirm an Abort with a validator node of a committee the
+// transaction involves (ootle/validatornode), not through the same indexer.
 //
 // The wrapped error is still available to errors.As (*StatusError).
 //

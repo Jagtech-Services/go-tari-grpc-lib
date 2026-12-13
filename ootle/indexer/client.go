@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -71,7 +72,9 @@ func WithMaxResponseBytes(n int64) Option {
 		if n <= 0 {
 			n = DefaultMaxResponseBytes
 		}
-		c.maxResponseBytes = n
+		// readBody reads one byte past the limit to detect an oversize body;
+		// keep room for it.
+		c.maxResponseBytes = min(n, math.MaxInt64-1)
 	}
 }
 
@@ -139,9 +142,6 @@ func New(baseURL string, opts ...Option) (*Client, error) {
 	}
 	return c, nil
 }
-
-// scrub removes the base URL's secrets from a message.
-func (c *Client) scrub(s string) string { return c.secrets.Scrub(s) }
 
 // endpoint builds the URL of a route. escapedPath starts with "/" and has its
 // parameters already escaped with url.PathEscape.
@@ -254,14 +254,17 @@ func containsInt(list []int, v int) bool {
 
 // statusError reads a non-2xx response into a StatusError.
 func (c *Client) statusError(resp *http.Response) *StatusError {
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+	// One byte more than is kept, so that newStatusError can tell a body that
+	// went on past the limit.
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
 	return c.newStatusError(resp, raw)
 }
 
 // newStatusError builds the StatusError of a response whose body (or its
 // start) is raw.
 func (c *Client) newStatusError(resp *http.Response, raw []byte) *StatusError {
-	if len(raw) > maxErrorBodyBytes {
+	cut := len(raw) > maxErrorBodyBytes
+	if cut {
 		raw = raw[:maxErrorBodyBytes]
 	}
 	se := &StatusError{
@@ -274,9 +277,12 @@ func (c *Client) newStatusError(resp *http.Response, raw []byte) *StatusError {
 		se.FromIndexer = true
 	}
 	// Scrub before and after removing control characters, which could
-	// otherwise split a secret for the first pass and join it for the reader;
-	// truncate last, so that no secret is cut into a part the scrub misses.
-	se.Message = truncateText(c.scrub(cleanText(c.scrub(msg))), maxErrorMessageBytes)
+	// otherwise split a secret for the first pass and join it for the reader.
+	// A body cut at maxErrorBodyBytes may end inside a secret, which no scrub
+	// recognises: ScrubPrefix drops that end. Truncate last, so that no secret
+	// is cut into a part the scrub misses. (A cut body is never the indexer's
+	// own JSON error, so a FromIndexer message is never cut.)
+	se.Message = truncateText(c.secrets.ScrubPrefix(msg, cut, cleanText), maxErrorMessageBytes)
 	return se
 }
 

@@ -324,8 +324,11 @@ type TransactionEventMessage struct {
 // stream fails. It returns the same kinds of error as SubscribeEvents. A
 // stream whose catch-up reaches pruned events ends (ErrStreamEnded), and
 // reconnecting with that cursor is refused with 410 (IsGone). Every event
-// must carry an integer id and valid data, or the stream fails with
-// ErrInvalidResponse.
+// must carry an integer id and valid data, and its id must be greater than
+// the one before it and than req.AfterID (upstream's ids are strictly
+// increasing), or the stream fails with ErrInvalidResponse. A repeated or
+// decreasing id is never delivered, so a cursor kept from the IDs received
+// never moves backwards.
 //
 // The stream is not gap-free, and a gap is not reported. Without
 // req.AfterID it is live only, and events the indexer drops for a
@@ -348,6 +351,11 @@ func (c *Client) StreamTransactionEvents(ctx context.Context, req StreamTransact
 		return err
 	}
 	closeFn := sse.close
+	// The ids upstream sends are strictly increasing, and above AfterID.
+	last, hasLast := int64(0), req.AfterID != nil
+	if hasLast {
+		last = *req.AfterID
+	}
 	for {
 		ev, err := sse.next()
 		if err != nil {
@@ -358,7 +366,10 @@ func (c *Client) StreamTransactionEvents(ctx context.Context, req StreamTransact
 			err = errors.New("event has no id")
 		} else if msg.ID, err = strconv.ParseInt(ev.id, 10, 64); err != nil {
 			err = errors.New("event id is not an integer")
+		} else if hasLast && msg.ID <= last {
+			err = fmt.Errorf("event id %d not after %d", msg.ID, last)
 		} else {
+			last, hasLast = msg.ID, true
 			err = decodeStrict(ev.data, &msg.StreamedTransactionEvent)
 		}
 		if err != nil {

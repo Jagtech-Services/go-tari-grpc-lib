@@ -70,8 +70,9 @@ type ProvenTransactionReceipt struct {
 // Pending means the indexer has no final result yet, not that the
 // transaction exists or will finalize.
 //
-// Only Finalized is final, and only as far as its execution result says:
-// see TransactionFinalized. Rejected is not final: see TransactionRejected.
+// Only Finalized can be final: a Commit as far as its execution result says,
+// an Abort only once the transaction's max_epoch has passed (see
+// TransactionFinalized). Rejected is not final: see TransactionRejected.
 //
 // Upstream: clients/tari_indexer_client/src/types.rs#IndexerTransactionFinalizedResult
 type IndexerTransactionFinalizedResult struct {
@@ -90,6 +91,19 @@ type IndexerTransactionFinalizedResult struct {
 // (GetTransactionResultQuery.IncludeProof, GetTransactionReceipt), or from
 // GetTransaction's Summary.Outcome == OutcomeCommit; treat a Commit with a nil
 // ExecutionResult as an unknown outcome, as upstream's SDK does.
+//
+// An Abort is not final before the transaction's max_epoch has passed. An
+// abort commits nothing, and consensus sequences an aborted transaction
+// again when it is resubmitted (by anyone holding its bytes) until the
+// network's current epoch is past its max_epoch, so it can still commit
+// (crates/consensus/src/hotstuff/on_receive_new_transaction.rs). Until then
+// a replacement must spend the same inputs as the aborted transaction, or
+// wait out its max_epoch. The indexer remembers the finalized results it has
+// verified, aborts included, and answers from them without asking the
+// committee again (applications/tari_indexer/src/network_client.rs), so it
+// can keep answering Abort after a later attempt committed: once max_epoch
+// has passed, confirm an Abort with a validator node of a committee the
+// transaction involves.
 type TransactionFinalized struct {
 	FinalDecision Decision `json:"final_decision"`
 	// ExecutionResult is the CBOR-encoded ExecuteResult, as the committee

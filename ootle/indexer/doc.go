@@ -71,12 +71,19 @@
 //
 // SubmitTransaction wraps ErrAmbiguousSubmit (IsAmbiguousSubmit) into every
 // error after which the transaction may have been submitted. Reconcile with
-// GetTransactionResult, but only a Finalized answer settles it: Rejected is
-// a local record of this indexer, not a final outcome. Until then a
-// replacement must spend the same inputs. A Finalized Commit decision
-// includes fee-only commits (AcceptFeeRejectRest), so check the execution
-// result, not Decision.IsCommit alone, before treating a transaction as
-// having done what it was built to do.
+// GetTransactionResult, but only a Finalized Commit settles it: Rejected is
+// a local record of this indexer, not a final outcome, and a Finalized Abort
+// is final only once the network's current epoch is past the transaction's
+// max_epoch, because consensus sequences an aborted transaction again when
+// it is resubmitted before then, and it may commit. Until the transaction
+// has a Finalized Commit or its max_epoch has passed, a replacement must
+// spend the same inputs. The indexer keeps answering a verified Abort it
+// remembers even after a later attempt committed, so once max_epoch has
+// passed, confirm an Abort with a validator node (see ErrAmbiguousSubmit).
+// A Finalized Commit decision includes fee-only commits
+// (AcceptFeeRejectRest), so check the execution result, not
+// Decision.IsCommit alone, before treating a transaction as having done
+// what it was built to do.
 //
 // Each of ootle/indexer, ootle/walletd and ootle/validatornode has its own
 // ErrAmbiguousSubmit sentinel, and every error wrapping one also wraps

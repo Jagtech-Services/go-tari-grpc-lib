@@ -272,6 +272,11 @@ func (c *Client) GetCommittee(ctx context.Context, req GetCommitteeRequest) (*Ge
 // example, and says nothing about the substate. 503 (IsUnavailable) means
 // the indexer is still syncing or no committee answered, which says nothing
 // about the substate either.
+//
+// With req.LocalSearchOnly, IsNotFound means less: the indexer looks only in
+// its cache, and a 404 means only that it holds no cached copy (of the
+// version asked for). It says nothing about whether the substate exists or
+// is up, so never read it as the substate being absent, spent or destroyed.
 func (c *Client) GetSubstate(ctx context.Context, id SubstateID, req GetSubstateRequest) (*GetSubstateResponse, error) {
 	const op = "GET /substates/{substate_id}"
 	canon, err := ParseSubstateID(string(id))
@@ -343,9 +348,10 @@ func (c *Client) ListWatchedSubstates(ctx context.Context, req ListWatchedSubsta
 // ErrAmbiguousSubmit (see there); only an error wrapping ErrNotSent, or a
 // 413, 415, 422 or 429 answer (refused before the handler ran), proves it was
 // not submitted. Reconcile an ambiguous submission with GetTransactionResult,
-// which settles it only once it answers Finalized: a Rejected answer is this
-// indexer's own, non-final record (see TransactionRejected), so it cannot
-// resolve an ambiguous 400.
+// which settles it only once it answers a Finalized Commit: a Rejected
+// answer is this indexer's own, non-final record (see TransactionRejected),
+// so it cannot resolve an ambiguous 400, and a Finalized Abort is not final
+// before the transaction's max_epoch has passed (see ErrAmbiguousSubmit).
 func (c *Client) SubmitTransaction(ctx context.Context, req SubmitTransactionRequest) (*SubmitTransactionResponse, error) {
 	const op = "POST /transactions"
 	if len(req.Transaction) == 0 {
@@ -397,13 +403,20 @@ func (c *Client) ListRecentTransactions(ctx context.Context, req ListRecentTrans
 
 // GetTransactionResult calls GET /transactions/{transaction_id}/result.
 //
-// Only a Finalized answer is final, and its FinalDecision.IsCommit() includes
+// A Finalized Commit is final, but FinalDecision.IsCommit() includes
 // fee-only commits, in which the main intent (a payment) was rejected and
 // only the fee charged: never record a payment as made from IsCommit alone
-// (see TransactionFinalized). A Rejected answer is this indexer's local,
-// non-final record (see TransactionRejected); Pending means no final result
-// yet. IsNotFound (a 404 the indexer answered) means the indexer does not
-// know the transaction: it may still be in flight, or past the indexer's
+// (see TransactionFinalized). A Finalized Abort is final only once the
+// network's current epoch is past the transaction's max_epoch: until then
+// consensus sequences the transaction again when it is resubmitted, and it
+// may commit. The indexer answers from the verified finalized results it
+// remembers, aborts included, without asking the committee again, so after
+// such a commit it can still answer Abort: once max_epoch has passed,
+// confirm an Abort with a validator node of a committee the transaction
+// involves (see ErrAmbiguousSubmit). A Rejected answer is this indexer's
+// local, non-final record (see TransactionRejected); Pending means no final
+// result yet. IsNotFound (a 404 the indexer answered) means the indexer does
+// not know the transaction: it may still be in flight, or past the indexer's
 // retention. A 404 without the indexer's error body (IsRouteNotFound) is a
 // routing answer and says nothing about the transaction.
 func (c *Client) GetTransactionResult(ctx context.Context, id TransactionID, req GetTransactionResultQuery) (*GetTransactionResultResponse, error) {

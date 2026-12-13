@@ -238,6 +238,50 @@ func TestStreamTransactionEventsFailures(t *testing.T) {
 	}
 }
 
+// TestStreamTransactionEventsIDOrder checks that an event id that is not
+// above the previous one (or above AfterID) fails the stream instead of being
+// delivered.
+func TestStreamTransactionEventsIDOrder(t *testing.T) {
+	ev := func(id string) string {
+		return "event: std.vault.withdraw\nid: " + id + "\ndata: {\"transaction_id\":\"" + hexTx + "\",\"event\":\"ggEC\"}\n\n"
+	}
+	for _, tc := range []struct {
+		name    string
+		afterID *int64
+		ids     []string
+		want    []int64 // delivered before the stream fails
+		invalid bool    // ErrInvalidResponse, else ErrStreamEnded
+	}{
+		{"increasing", ptr(int64(5)), []string{"6", "9", "10"}, []int64{6, 9, 10}, false},
+		{"increasing, live only", nil, []string{"-1", "0", "7"}, []int64{-1, 0, 7}, false},
+		{"repeated", ptr(int64(5)), []string{"7", "7", "8"}, []int64{7}, true},
+		{"decreasing", ptr(int64(5)), []string{"7", "8", "6"}, []int64{7, 8}, true},
+		{"repeated, live only", nil, []string{"7", "7"}, []int64{7}, true},
+		{"decreasing, live only", nil, []string{"7", "3"}, []int64{7}, true},
+		{"equal to AfterID", ptr(int64(5)), []string{"5"}, nil, true},
+		{"below AfterID", ptr(int64(5)), []string{"3", "6"}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body strings.Builder
+			for _, id := range tc.ids {
+				body.WriteString(ev(id))
+			}
+			c, _ := streamServer(t, 200, "text/event-stream", body.String())
+			var got []int64
+			err := c.StreamTransactionEvents(context.Background(), StreamTransactionEventsRequest{AfterID: tc.afterID}, func(m TransactionEventMessage) error {
+				got = append(got, m.ID)
+				return nil
+			})
+			if tc.invalid != errors.Is(err, ErrInvalidResponse) || tc.invalid == errors.Is(err, ErrStreamEnded) {
+				t.Errorf("err = %v", err)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Errorf("delivered %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func utxoRequest(shards ...uint32) GetUtxoUpdatesRequest {
 	resAddr, _ := ootle.ParseResourceAddress("resource_" + hexResource)
 	req := GetUtxoUpdatesRequest{FromEpoch: 1000, ResourceAddress: resAddr, PerShardLimit: 100}

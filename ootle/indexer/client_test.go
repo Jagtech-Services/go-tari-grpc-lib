@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -796,6 +797,21 @@ func TestOversizeResponse(t *testing.T) {
 	}
 }
 
+// TestMaxResponseBytesWithoutLimit: the largest limit must not overflow the
+// one byte past it that readBody reads to detect an oversize body.
+func TestMaxResponseBytesWithoutLimit(t *testing.T) {
+	body := fixture(t, "info.json")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	c, _ := New(srv.URL, WithMaxResponseBytes(math.MaxInt64))
+	if _, err := c.GetInfo(context.Background()); err != nil {
+		t.Fatalf("GetInfo with no practical limit: %v", err)
+	}
+}
+
 func TestDefaultTimeout(t *testing.T) {
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1141,6 +1157,40 @@ func TestEchoedCredentialsAreRedacted(t *testing.T) {
 			t.Errorf("message %q", se.Message)
 		}
 	}
+	// A body longer than the client reads may be cut inside a secret, which
+	// no scrub recognises. Text before it that cleaning and scrubbing shrink
+	// (control characters, whole echoes) must not pull the start of the cut
+	// secret into the first maxErrorMessageBytes the message keeps.
+	token := "q-" + strings.Repeat("secret-0123456789-", 16)
+	echoes := strings.Repeat(token+"\x01", (maxErrorBodyBytes-2*len(token))/(len(token)+1))
+	for name, lead := range map[string]string{
+		"after control characters": strings.Repeat("\x00", maxErrorBodyBytes-2*len(token)),
+		"after whole echoes":       echoes,
+	} {
+		for _, inSecret := range []int{1, 7, 20, len(token) / 2, len(token) - 1} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(502)
+				pad := maxErrorBodyBytes - len(lead) - inSecret
+				_, _ = io.WriteString(w, lead+strings.Repeat("x", pad)+token+strings.Repeat("y", 100))
+			}))
+			c, err := New(srv.URL + "/?key=" + token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.GetInfo(context.Background())
+			srv.Close()
+			var se *StatusError
+			if !errors.As(err, &se) || se.StatusCode != 502 {
+				t.Fatalf("%s: err = %v", name, err)
+			}
+			for i := 0; i+6 <= len(token); i++ {
+				if strings.Contains(err.Error(), token[i:i+6]) {
+					t.Fatalf("%s, cut %d bytes into the token: error leaks %q", name, inSecret, token[i:i+6])
+				}
+			}
+		}
+	}
+
 	// Short, common base path segments are kept in messages; the whole base
 	// path is still redacted.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
