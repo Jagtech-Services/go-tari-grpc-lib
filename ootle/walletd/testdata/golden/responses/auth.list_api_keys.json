@@ -1,0 +1,31 @@
+{
+  "keys": [
+    {
+      "id": 7,
+      "name": "gateway",
+      "permissions": [
+        {
+          "StealthUtxos": [
+            "Read",
+            null
+          ]
+        }
+      ],
+      "created_at": 1800000000,
+      "last_used_at": 1800000600,
+      "revoked_at": null,
+      "expires_at": 1900000000
+    },
+    {
+      "id": 8,
+      "name": "old",
+      "permissions": [
+        "Admin"
+      ],
+      "created_at": 1700000000,
+      "last_used_at": null,
+      "revoked_at": 1750000000,
+      "expires_at": null
+    }
+  ]
+}

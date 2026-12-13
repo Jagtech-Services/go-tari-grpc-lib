@@ -1,0 +1,54 @@
+{
+  "transaction": {
+    "V1": {
+      "body": {
+        "transaction": {
+          "network": 38,
+          "fee_instructions": [
+            {
+              "CallMethod": {
+                "call": {
+                  "Address": "component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c"
+                },
+                "method": "pay_fee",
+                "args": [
+                  {
+                    "Literal": "2000"
+                  }
+                ]
+              }
+            }
+          ],
+          "instructions": [
+            {
+              "CallMethod": {
+                "call": {
+                  "Address": "component_26cf65a80010d961aa64950a5677fd9d3852adcf3618aa7fe171f6dda8b961ae"
+                },
+                "method": "deposit_all",
+                "args": []
+              }
+            }
+          ],
+          "inputs": [],
+          "min_epoch": null,
+          "max_epoch": 1200,
+          "main_signer": "SealSigner",
+          "dry_run": false,
+          "blobs": [],
+          "nonce": "7"
+        },
+        "signatures": []
+      },
+      "seal_signature": {
+        "public_key": "385641d44714003dba51b81242786a2834dfe945cce7b2b555a4018a9404bd7b",
+        "signature": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e"
+      }
+    }
+  },
+  "result": null,
+  "status": "InvalidTransaction",
+  "final_fee": null,
+  "invalid_reason": "Transaction rejected by the indexer: input vault_082ff5139ff184ee2a3e5c03bbf020a2805be5bc647c7fa1a169a520e2e094fd is DOWN",
+  "last_update_time": "2026-12-01 10:11:12.123456"
+}

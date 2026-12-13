@@ -1,0 +1,44 @@
+{
+  "changes": [
+    {
+      "id": 9,
+      "account_address": "component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c",
+      "vault_address": "vault_082ff5139ff184ee2a3e5c03bbf020a2805be5bc647c7fa1a169a520e2e094fd",
+      "resource_address": "resource_0101010101010101010101010101010101010101010101010101010101010101",
+      "token_symbol": "tXTR",
+      "divisibility": 6,
+      "revealed_before": "0",
+      "revealed_after": "0",
+      "confidential_before": "10",
+      "confidential_after": "1000010",
+      "revealed_delta": "0",
+      "confidential_delta": "1000000",
+      "source": {
+        "type": "Transaction",
+        "transaction_id": "709b55bd3da0f5a838125bd0ee20c5bfdd7caba173912d4281cae816b79a201b"
+      },
+      "transaction_id": "709b55bd3da0f5a838125bd0ee20c5bfdd7caba173912d4281cae816b79a201b",
+      "created_at": "2026-12-01 10:11:12.123456"
+    },
+    {
+      "id": 10,
+      "account_address": "component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c",
+      "vault_address": null,
+      "resource_address": "resource_6517650813b32254ff0f0947f509762d2663ea70586091654a94d4d255ba7a38",
+      "token_symbol": null,
+      "divisibility": 2,
+      "revealed_before": "30",
+      "revealed_after": "25",
+      "confidential_before": "0",
+      "confidential_after": "0",
+      "revealed_delta": "-5",
+      "confidential_delta": "0",
+      "source": {
+        "type": "Scan"
+      },
+      "transaction_id": null,
+      "created_at": "2026-12-02 00:00:00.0"
+    }
+  ],
+  "total": 2
+}

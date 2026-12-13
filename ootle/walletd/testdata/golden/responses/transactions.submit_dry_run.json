@@ -1,0 +1,88 @@
+{
+  "transaction_id": "709b55bd3da0f5a838125bd0ee20c5bfdd7caba173912d4281cae816b79a201b",
+  "required_fees": 1235,
+  "result": {
+    "finalize": {
+      "transaction_hash": "709b55bd3da0f5a838125bd0ee20c5bfdd7caba173912d4281cae816b79a201b",
+      "events": [
+        {
+          "substate_id": "component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c",
+          "template_address": "0000000000000000000000000000000000000000000000000000000000000000",
+          "topic": "std.vault.withdraw",
+          "payload": {
+            "amount": "1234"
+          }
+        }
+      ],
+      "logs": [
+        {
+          "message": "paid fee 1234",
+          "level": "Info"
+        }
+      ],
+      "result": {
+        "Accept": {
+          "up_substates": [
+            [
+              "vault_082ff5139ff184ee2a3e5c03bbf020a2805be5bc647c7fa1a169a520e2e094fd",
+              {
+                "substate": {
+                  "Vault": {
+                    "resource_container": {
+                      "Fungible": {
+                        "address": "resource_0101010101010101010101010101010101010101010101010101010101010101",
+                        "amount": "998766",
+                        "locked_amount": "0"
+                      }
+                    },
+                    "freeze_flags": 0
+                  }
+                },
+                "version": 3
+              }
+            ]
+          ],
+          "down_substates": [
+            [
+              "vault_082ff5139ff184ee2a3e5c03bbf020a2805be5bc647c7fa1a169a520e2e094fd",
+              2
+            ]
+          ],
+          "fee_withdrawals": []
+        }
+      },
+      "fee_receipt": {
+        "total_fee_payment": 2000,
+        "total_fees_paid": 1234,
+        "total_fee_overcharge": 0,
+        "cost_breakdown": {
+          "breakdown": {
+            "Initial": 100,
+            "RuntimeCall": 34,
+            "Storage": 500,
+            "TransactionWeight": 200,
+            "WasmExecution": 300,
+            "InputLoad": 100
+          }
+        },
+        "exhaust_burn": 123
+      },
+      "total_fees_required": 1234
+    },
+    "execution_time": {
+      "secs": 0,
+      "nanos": 41250000
+    },
+    "execute_epoch": null,
+    "wasm_execution_points": 120000,
+    "native_execution_points": 0
+  },
+  "upgradable_components": [
+    {
+      "component_address": "component_26cf65a80010d961aa64950a5677fd9d3852adcf3618aa7fe171f6dda8b961ae",
+      "upgrade_rule": "Owner"
+    }
+  ],
+  "component_upgrades": [],
+  "component_rules_changes": []
+}

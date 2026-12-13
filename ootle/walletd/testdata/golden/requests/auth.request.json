@@ -1,0 +1,31 @@
+{
+  "permissions": [
+    {
+      "StealthUtxos": [
+        "Read",
+        null
+      ]
+    },
+    {
+      "Accounts": [
+        "Read",
+        "component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c"
+      ]
+    },
+    "Admin",
+    {
+      "VnFees": [
+        "Claim",
+        "acde27f66664f298fe1920eb6b4f3c65070d85650329656f01419323bdff2f1c"
+      ]
+    },
+    {
+      "Substates": "Read"
+    },
+    {
+      "TransactionRequests": "Approve"
+    },
+    "Webrtc"
+  ],
+  "credentials": "None"
+}

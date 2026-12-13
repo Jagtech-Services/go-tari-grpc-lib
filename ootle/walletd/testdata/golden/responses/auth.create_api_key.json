@@ -1,0 +1,20 @@
+{
+  "id": 7,
+  "name": "gateway",
+  "permissions": [
+    {
+      "StealthUtxos": [
+        "Read",
+        null
+      ]
+    },
+    {
+      "Accounts": [
+        "Read",
+        "component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c"
+      ]
+    }
+  ],
+  "api_key": "tw_a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s",
+  "created_at": 1800000000
+}

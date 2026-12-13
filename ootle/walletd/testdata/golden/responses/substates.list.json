@@ -1,0 +1,18 @@
+{
+  "substates": [
+    {
+      "substate_id": "component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c",
+      "parent_id": null,
+      "module_name": "Account",
+      "version": 4,
+      "template_address": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "substate_id": "vault_082ff5139ff184ee2a3e5c03bbf020a2805be5bc647c7fa1a169a520e2e094fd",
+      "parent_id": "component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c",
+      "module_name": null,
+      "version": 3,
+      "template_address": null
+    }
+  ]
+}

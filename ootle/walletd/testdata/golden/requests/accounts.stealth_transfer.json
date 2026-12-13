@@ -1,0 +1,46 @@
+{
+  "owner_account": {
+    "Name": "payments"
+  },
+  "fee_params": {
+    "input_selection": "PreferRevealed",
+    "pay_fee_with_swap": null
+  },
+  "input_selection": "ConfidentialOnly",
+  "inputs": [
+    {
+      "resource_address": "resource_0101010101010101010101010101010101010101010101010101010101010101",
+      "id": "f7a4e07c2d70b435819517067ba090f93f12d133928bcdd3ee6d744cedc01138"
+    },
+    {
+      "resource_address": "resource_0101010101010101010101010101010101010101010101010101010101010101",
+      "id": "64e38c088099d731713823c06b379ca71b6546c6ccb51b4b6a8ba3aa391ca4a9"
+    }
+  ],
+  "resource_address": "resource_0101010101010101010101010101010101010101010101010101010101010101",
+  "badge_usage": {
+    "Resource": "resource_6517650813b32254ff0f0947f509762d2663ea70586091654a94d4d255ba7a38"
+  },
+  "transfers": [
+    {
+      "destination_address": "otl_esm_17mufuvtwdwjlqhjj2rwaffwna5uae5pce7qje34p2jmwcz236f0sd7pjcd8eeytpr4lqk0htsk3e740g7gre3t3s4h47cwz7swvrw3sep2qlu",
+      "blinded_output_amount": 1500000,
+      "revealed_output_amount": "0",
+      "output_memo": {
+        "Message": "thanks!"
+      },
+      "pay_to": "StealthPublicKey",
+      "attach_sender_address": false,
+      "destination_tag": "0d8f7a0e-6f0b-4c53-9d0e-2f1f5f7f1a11"
+    },
+    {
+      "destination_address": "otl_esm_18ptyr4z8zsqrmwj3hqfyy7r29q6dl629ennm9d245sqc49qyh4amyevtufsueguhjt0x6zncau52nysx6307227knfng2ejfr80r7pslxnqwf",
+      "blinded_output_amount": 250,
+      "revealed_output_amount": "10",
+      "pay_to": "StealthPublicKey",
+      "attach_sender_address": true
+    }
+  ],
+  "max_fee": 87654,
+  "dry_run": false
+}

@@ -1,0 +1,36 @@
+{
+  "local_record": {
+    "substate_id": "component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c",
+    "parent_id": null,
+    "module_name": "Account",
+    "version": 4,
+    "template_address": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "substate_from_remote": {
+    "substate": {
+      "Component": {
+        "header": {
+          "template_address": "0000000000000000000000000000000000000000000000000000000000000000",
+          "owner_rule": {
+            "ByPublicKey": "385641d44714003dba51b81242786a2834dfe945cce7b2b555a4018a9404bd7b"
+          },
+          "access_rules": {
+            "method_access": {},
+            "default": "DenyAll"
+          },
+          "entity_id": "06",
+          "upgrade_rule": "Locked",
+          "rules_updater": "Locked"
+        },
+        "body": {
+          "state": {
+            "vaults": {
+              "resource_0101010101010101010101010101010101010101010101010101010101010101": "vault_082ff5139ff184ee2a3e5c03bbf020a2805be5bc647c7fa1a169a520e2e094fd"
+            }
+          }
+        }
+      }
+    },
+    "version": 4
+  }
+}

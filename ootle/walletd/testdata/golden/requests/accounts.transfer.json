@@ -1,0 +1,11 @@
+{
+  "account": {
+    "Name": "payments"
+  },
+  "amount": "1000",
+  "resource_address": "resource_0101010101010101010101010101010101010101010101010101010101010101",
+  "destination_public_key": "f6f89e316e6ba5f05e5250ddd4a5d3ed39dcd038cf812cc6a154b6ec0951d25f",
+  "max_fee": 2000,
+  "proof_from_badge_resource": null,
+  "dry_run": false
+}
