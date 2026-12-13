@@ -13,7 +13,9 @@
 //     error messages a server echoes back: the userinfo (user, password and
 //     the Basic Authorization value built from them), the base path and its
 //     longer segments, and the query and its values, each as written and
-//     escaped.
+//     escaped. A transport error keeps Go's own text, which can name the
+//     host and port dialled or the host name looked up, but never the URL's
+//     userinfo, path or query.
 //   - Responses are read whole only up to a limit (DefaultMaxResponseBytes,
 //     64 MiB, upstream's own client limit); past it a call fails with
 //     ErrResponseTooLarge instead of decoding a truncated document. Error

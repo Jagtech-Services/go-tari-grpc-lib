@@ -55,9 +55,9 @@ func WithDefaultTimeout(d time.Duration) Option {
 
 // New returns a client for the node at baseURL, for example
 // "http://127.0.0.1:18200" (the JSON-RPC path /json_rpc is appended when the
-// URL has no path) or the full "http://127.0.0.1:18200/json_rpc". The scheme
-// must be http or https. Errors never quote the URL, which may carry
-// credentials.
+// URL has no path, or only "/") or the full
+// "http://127.0.0.1:18200/json_rpc". The scheme must be http or https. Errors
+// never quote the URL, which may carry credentials.
 //
 // The node answers only requests whose host is an IP literal, localhost, or a
 // name its operator allowed (validator_node.json_rpc_allowed_hosts); other

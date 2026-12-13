@@ -158,6 +158,13 @@ func (c *Client) GetInfo(ctx context.Context) (*GetIndexerInfoResponse, error) {
 // network whose /info lacks v0.57.0's members fails with ErrInvalidResponse
 // and ErrIncompatibleVersion, naming the version it reports: this package's
 // other methods would not decode its answers either.
+//
+// It does not compare versions: a newer indexer whose /info still has
+// v0.57.0's members passes, and a route whose answer changed then fails on
+// its own with ErrInvalidResponse. To warn about such an indexer, compare
+// the returned Version with ootle.UpstreamVersion. An indexer swapped behind
+// the same URL is not noticed after the call: a long-running client that
+// must not mix networks calls VerifyNetwork again from time to time.
 func (c *Client) VerifyNetwork(ctx context.Context, want ootle.Network) (*GetIndexerInfoResponse, error) {
 	const op = "GET /info"
 	resp, err := c.send(ctx, request{op: op, method: http.MethodGet, path: "/info"})

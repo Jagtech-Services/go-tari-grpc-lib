@@ -48,7 +48,7 @@ All three clients behave the same way, because taripay-gateway moves real funds 
 
 - **Fail closed.** A transport error, a non-2xx answer, a timeout, or a truncated, oversized or malformed answer is an error. It is never read as "not found", "empty" or a final status. Required fields that are missing or null fail decoding instead of being zero-filled.
 - **Ambiguous submissions.** Every error after which a transaction may have been submitted wraps `ootle.ErrAmbiguousSubmit`, together with the client's own `ErrAmbiguousSubmit`. Only errors that are provably pre-submission are left unwrapped: a refusal raised before the handler submits, or `jsonrpc.ErrNotSent`, meaning the request never left the client. Never build a replacement transaction for an ambiguous one until it is known to have failed. Each client's `ErrAmbiguousSubmit` doc says how to settle the outcome.
-- **No secrets in errors.** Errors never contain the endpoint URL, its credentials, an API key or a token. Server-supplied text such as proxy error pages or daemon messages has them redacted, together with anything shaped like a token the wallet daemon issues (a JSON Web Token, or a `tw_` or `tc_` token), which a client cannot know in advance. An HTTP error quotes nothing of a body that reads like JSON-RPC.
+- **No secrets in errors.** Errors never contain the endpoint URL, its credentials, an API key or a token. Server-supplied text such as proxy error pages or daemon messages has them redacted, together with anything shaped like a token the wallet daemon issues (a JSON Web Token, or a `tw_` or `tc_` token), which a client cannot know in advance. An HTTP error quotes nothing of a body that reads like JSON-RPC. A transport error keeps Go's own text, which can name the host and port dialled or the host name looked up, but never the URL's userinfo, path or query.
 - **No redirects** are followed. Responses are size-capped, except for the streamed lists, whose length has no fixed bound (each entry is still capped). Calls without a context deadline get a default timeout.
 
 ### Watching for payments (walletd)
@@ -168,7 +168,7 @@ A port that only renames calls can change behaviour, because these clients are s
 - `ootle.SameResource` is false when either side is not a valid resource address. There is no textual fallback.
 - `Address.Network()` returns `ootle.Network`, not a string. walletd's unauthorized error is code `401`.
 - Burnt, Invalid and Spent outputs, and outputs whose status the package does not know, are never creditable (`UTXO.CreditProblem`). An output the wallet marks Invalid can carry the payer's own key with the right value and memo. A transaction status is decided from status and result together (`Outcome`), so a fee-intent commit (`OnlyFeeAccepted`) is not a success, nor proof that nothing was paid: walletd puts a merged native-XTR stealth transfer, payments included, in the fee intent.
-- walletd appends `/json_rpc` only to a URL with no path. Behind a path-prefixed proxy, pass the full `.../json_rpc` URL.
+- walletd appends `/json_rpc` only to a URL with no path (or only `/`). Behind a path-prefixed proxy, pass the full `.../json_rpc` URL.
 
 See the "Migrating from a hand-written client" section of `go doc ./ootle/walletd` for the rest.
 

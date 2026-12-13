@@ -6,7 +6,10 @@
 //   - Redirects are never followed: a 3xx is the answer, not a pointer to
 //     somewhere else to send the request (and, for 307/308, its body).
 //   - The endpoint URL never appears in an error: it may carry credentials
-//     (userinfo, a token in the query) that must not reach logs.
+//     (userinfo, a token in the query) that must not reach logs. A transport
+//     error keeps Go's own text, which can name the host and port dialled
+//     ("dial tcp 10.0.0.5:18000: connect: connection refused") or the host
+//     name looked up, but never the URL's userinfo, path or query.
 //   - A response is read whole only up to a limit (DefaultMaxResponseBytes);
 //     past it the call fails with ErrResponseTooLarge rather than returning a
 //     truncated document. CallStream decodes an unbounded result one value at a

@@ -118,9 +118,9 @@
 //
 // A port that only renames calls can change behaviour in these places:
 //
-//   - Endpoint: New appends /json_rpc only to a URL with no path. A client
-//     that always appended it to a configured base URL must keep doing so
-//     when the base has a path: behind a proxy, pass
+//   - Endpoint: New appends /json_rpc only to a URL with no path (or only
+//     "/"). A client that always appended it to a configured base URL must
+//     keep doing so when the base has a path: behind a proxy, pass
 //     "https://host/walletd/json_rpc", not "https://host/walletd". A wrong
 //     path shows up as "HTTP 200, response is not JSON-RPC" (the daemon's
 //     web UI page), not as a 404.

@@ -169,7 +169,7 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		{"DOC-8", "package", []string{"(the daemon's web UI page), not as a 404"}},
 		// The endpoint path rule.
 		{"CF-3", "New", []string{"appended only when the URL has no path", `"https://host/walletd" posts to /walletd`, "/walletd/json_rpc"}},
-		{"CF-3", "package", []string{"New appends /json_rpc only to a URL with no path"}},
+		{"CF-3", "package", []string{`New appends /json_rpc only to a URL with no path (or only "/")`}},
 		// The change output counts against the 16.
 		{"CF-5", "Client.StealthTransfer", []string{"The daemon counts the change output too", "Send at most 15", "reported as ambiguous"}},
 		{"CF-5", "maxBlindedOutputs", []string{"It is not the whole limit", "change output", "bullet_proof.rs"}},
