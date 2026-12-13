@@ -26,21 +26,25 @@ const (
 	// StatusRejected: consensus aborted it; nothing it does was committed
 	// (but see Outcome for its fee).
 	StatusRejected TransactionStatus = "Rejected"
-	// StatusInvalidTransaction: refused before consensus (by the indexer
-	// or a validator), or expired: the reason is in invalid_reason, and
-	// there is no result. An expired transaction (a reason starting
-	// "Expired:") is one the wallet stopped tracking, not one the network
-	// refused: see OutcomeInvalidTransaction.
+	// StatusInvalidTransaction: the wallet gave up on the transaction
+	// before it had a result: its indexer refused or rejected it, or it
+	// expired (a reason starting "Expired:"). The reason is in
+	// invalid_reason, and there is no result. It is the wallet's verdict,
+	// not the network's, and not proof that the transaction cannot
+	// commit: see OutcomeInvalidTransaction.
 	StatusInvalidTransaction TransactionStatus = "InvalidTransaction"
 	// StatusOnlyFeeAccepted: only the fee instructions were committed: the
 	// fee was charged and the main instructions were rejected.
 	StatusOnlyFeeAccepted TransactionStatus = "OnlyFeeAccepted"
 )
 
-// IsFinal reports whether s is a final network outcome, one the wallet never
-// changes: Accepted, OnlyFeeAccepted, Rejected or InvalidTransaction. New and
-// Pending may still change; DryRun is not an outcome (the transaction was never
-// submitted); an unknown status is not final.
+// IsFinal reports whether s is final in the wallet's record, a status the
+// wallet never changes: Accepted, OnlyFeeAccepted, Rejected or
+// InvalidTransaction. New and Pending may still change; DryRun is not an
+// outcome (the transaction was never submitted); an unknown status is not
+// final. InvalidTransaction is final only in the wallet's record, not a
+// settled network outcome: the transaction may still commit (see
+// OutcomeInvalidTransaction).
 func (s TransactionStatus) IsFinal() bool {
 	switch s {
 	case StatusAccepted, StatusOnlyFeeAccepted, StatusRejected, StatusInvalidTransaction:
@@ -70,24 +74,37 @@ const (
 	// committed.
 	OutcomeOnlyFeeAccepted OutcomeKind = "OnlyFeeAccepted"
 	// OutcomeRejected: consensus aborted the transaction and nothing was
-	// committed.
+	// committed. The wallet's record of it is final, but the network's is
+	// not before the transaction's max_epoch has passed: consensus sequences
+	// an aborted transaction again when anyone resubmits it, and it may then
+	// commit. Until then, a replacement must spend the same inputs.
 	OutcomeRejected OutcomeKind = "Rejected"
-	// OutcomeInvalidTransaction: the network refused the transaction
-	// before consensus, or the wallet gave up on it (Outcome.InvalidReason
-	// says which).
+	// OutcomeInvalidTransaction: the wallet gave up on the transaction
+	// before it had a result (Outcome.InvalidReason says why), and released
+	// the inputs it had locked for it. Whatever the reason, this does not
+	// prove that the network refused the transaction, nor that no fee was
+	// charged: the transaction may still have been committed.
 	//
-	// A reason starting "Expired:" means the wallet stopped tracking a
-	// transaction its indexer could not resolve: the indexer had no result
-	// for it, or reported it pending, more than 3 epochs past its
-	// max_epoch, by the epoch the wallet believes current. The wallet then
-	// releases the inputs it had locked for it. This does not prove that
-	// the network refused the transaction, nor that no fee was charged:
-	// the indexer may have been behind or out of reach. Before sending the
-	// payment again, check the account's balance, or look the transaction
-	// up on an indexer you trust.
+	// The wallet records InvalidTransaction when its indexer refuses the
+	// submission (HTTP 400) or reports the transaction rejected. That is
+	// the indexer's own record, not a network verdict (see
+	// indexer.TransactionRejected): the indexer tries committee members
+	// in turn and reports the last one's answer, and a member tried
+	// earlier may have admitted the transaction before its answer was lost
+	// or timed out. A reason starting "Expired:" (Outcome.Expired) means
+	// the wallet stopped tracking a transaction its indexer could not
+	// resolve: the indexer had no result for it, or reported it pending,
+	// more than 3 epochs past its max_epoch, by the epoch the wallet
+	// believes current; the indexer may have been behind or out of reach.
 	//
-	// For any other reason the network refused the transaction: nothing
-	// was committed and no fee was charged.
+	// Before sending the payment again, settle it: check the account's
+	// balance and the status of the outputs the transaction spent, look the
+	// transaction up on an indexer you trust until it reports a final
+	// result, or wait until the epochs it could be valid for (up to its
+	// max_epoch) have passed. Otherwise make the replacement spend the same
+	// inputs, so that at most one of the two can commit (for
+	// StealthTransfer, see ErrAmbiguousSubmit). A fresh payment built on
+	// an InvalidTransaction can pay twice.
 	OutcomeInvalidTransaction OutcomeKind = "InvalidTransaction"
 )
 
@@ -114,10 +131,11 @@ type Outcome struct {
 	// whose reason the daemon does not report.
 	Reason *RejectReason
 	// InvalidReason is the daemon's reason for OutcomeInvalidTransaction,
-	// from transactions.get or transactions.list (transactions.get_result
-	// and transactions.wait_result do not carry it). See
-	// OutcomeInvalidTransaction for a reason starting "Expired:", and
-	// Expired.
+	// from transactions.get or transactions.list. transactions.get_result
+	// and transactions.wait_result do not carry it, so an outcome built
+	// from them has none and Expired reads false even for an expired
+	// transaction: read the reason with GetTransaction first (upstream
+	// always records one). See OutcomeInvalidTransaction, and Expired.
 	InvalidReason string
 	// FinalFee is the fee the daemon reports for the transaction (its
 	// final_fee: the result's FeeReceipt.TotalFeesPaid), 0 when it reports
@@ -128,12 +146,13 @@ type Outcome struct {
 	FinalFee uint64
 }
 
-// Expired reports whether o is an OutcomeInvalidTransaction the wallet gave up
-// on rather than one the network refused: its InvalidReason starts
-// "Expired:", the text upstream's wallet writes when it stops tracking a
-// transaction (crates/wallet/sdk/src/apis/transaction.rs,
-// expire_if_past_validity). Such a transaction may still have been committed,
-// fee included: see OutcomeInvalidTransaction.
+// Expired reports whether o is an OutcomeInvalidTransaction the wallet stopped
+// tracking: its InvalidReason starts "Expired:", the text upstream's wallet
+// writes then (crates/wallet/sdk/src/apis/transaction.rs,
+// expire_if_past_validity). It is false when InvalidReason was not read (see
+// InvalidReason). A false Expired does not mean the network refused the
+// transaction: any OutcomeInvalidTransaction may still have been committed,
+// fee included (see OutcomeInvalidTransaction).
 func (o Outcome) Expired() bool {
 	return o.Kind == OutcomeInvalidTransaction && strings.HasPrefix(o.InvalidReason, expiredReasonPrefix)
 }
@@ -142,7 +161,11 @@ func (o Outcome) Expired() bool {
 // transaction it stopped tracking.
 const expiredReasonPrefix = "Expired:"
 
-// IsFinal reports whether o is a final outcome (anything but OutcomePending).
+// IsFinal reports whether o is final in the wallet's record (anything but
+// OutcomePending): waiting again will not change it. An
+// OutcomeInvalidTransaction is final only in that sense, not a settled
+// network outcome: the transaction may still commit (see
+// OutcomeInvalidTransaction).
 func (o Outcome) IsFinal() bool { return o.Kind != OutcomePending && o.Kind != "" }
 
 // FailureReason returns why the transaction (or its main instructions) failed,

@@ -74,8 +74,9 @@ func WithHTTPClient(hc *http.Client) Option {
 
 // WithMaxResponseBytes sets the most the client reads of one response
 // (default jsonrpc.DefaultMaxResponseBytes, 64 MiB; n <= 0 restores it); a
-// larger answer fails with jsonrpc.ErrResponseTooLarge. ListStealthUTXOs and
-// ListTransactions are not limited by it.
+// larger answer fails with jsonrpc.ErrResponseTooLarge. The lists
+// ListStealthUTXOs and ListTransactions return are not limited by it as a
+// whole, but each entry is: one larger fails with jsonrpc.ErrResponseTooLarge.
 func WithMaxResponseBytes(n int64) Option {
 	return func(c *config) { c.rpcOpts = append(c.rpcOpts, jsonrpc.WithMaxResponseBytes(n)) }
 }
@@ -115,7 +116,10 @@ func WithNetwork(n ootle.Network) Option {
 //
 // The daemon answers only requests whose host is an IP literal, localhost, or
 // a name its operator allowed (ootle_wallet_daemon.allowed_hosts); other
-// requests fail with HTTP 421 (see IsHostRefused).
+// requests fail with HTTP 421 (see IsHostRefused). A wrong path is not
+// refused: the daemon answers it with its web UI (HTTP 200, HTML), which
+// surfaces as a *jsonrpc.HTTPError with StatusCode 200 ("HTTP 200, response
+// is not JSON-RPC"); only a proxy answers it with 404.
 func New(baseURL string, opts ...Option) (*Client, error) {
 	var cfg config
 	for _, opt := range opts {

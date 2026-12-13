@@ -16,13 +16,17 @@
 // deciding from the daemon's status and result together: Accepted,
 // OnlyFeeAccepted (the fee was charged, the main instructions rejected, with
 // the reason), Rejected, InvalidTransaction (with the reason
-// transactions.get carries), or Pending. An InvalidTransaction whose reason
-// starts "Expired:" (Outcome.Expired) is one the wallet stopped tracking, not
-// proof that the network refused it or charged no fee: check the balance or a
-// receipt before sending the payment again. A wait that timed out is always
-// Pending, never final; a status and result that contradict each other are an
-// error (ErrInconsistentResult), never a guess. The fee a transaction paid is
-// the daemon's final_fee. Deep engine values (substate diffs, events, logs,
+// transactions.get carries), or Pending. An InvalidTransaction, whatever its
+// reason, is the wallet giving up on the transaction, not proof that the
+// network refused it or charged no fee: the wallet derives it from its
+// indexer's refusal, which is not final, or stops tracking the transaction
+// (a reason starting "Expired:", Outcome.Expired). Settle it by the balance,
+// the outputs' status, an indexer's final result or the transaction's
+// max_epoch passing before sending the payment again (see
+// OutcomeInvalidTransaction). A wait that timed out is always Pending, never
+// final; a status and result that contradict each other are an error
+// (ErrInconsistentResult), never a guess. The fee a transaction paid is the
+// daemon's final_fee. Deep engine values (substate diffs, events, logs,
 // substate values) are kept as raw JSON.
 //
 // # Authentication
@@ -50,8 +54,11 @@
 //     An error from the daemon wraps the *jsonrpc.Error or *jsonrpc.HTTPError
 //     it answered with, so errors.As works; branch on codes (IsUnauthorized,
 //     IsNotFound, IsInvalidParams, IsMethodNotFound, IsPending,
-//     IsHostRefused, the Code constants, jsonrpc.ErrorCode), never on message
-//     text.
+//     IsHostRefused, the Code constants), never on message text. The daemon
+//     sends every JSON-RPC answer with HTTP status 200: a JSON-RPC error that
+//     comes with another status was written by a proxy
+//     (jsonrpc.Error.Relayed), and the helpers read its HTTP status, not its
+//     code, although jsonrpc.ErrorCode still reports the code.
 //   - A call of a method that can submit a transaction (MethodInfo.Submits)
 //     whose outcome is unknown returns an error wrapping ErrAmbiguousSubmit:
 //     a transport failure or timeout after the request may have been sent, a
@@ -79,7 +86,8 @@
 //   - Responses are read up to a limit (WithMaxResponseBytes, 64 MiB by
 //     default), except ListStealthUTXOs and ListTransactions, which decode
 //     their unbounded lists as they arrive and keep only the entries the
-//     caller asks for.
+//     caller asks for. Each entry of those lists is still held to the limit,
+//     and nesting depth is bounded.
 //   - Redirects are never followed.
 //   - StealthTransfer and Transfer check their request before sending it
 //     and refuse what the daemon would refuse or silently change;
@@ -89,9 +97,12 @@
 //     key names), which encoding/json would send altered, is refused before
 //     sending.
 //   - UTXO.CreditProblem says why a received output must not be counted as a
-//     payment (burnt, spendable by a condition the payer controls, frozen,
-//     or in another resource). Memos, sender addresses and destination tags
-//     are chosen by the payer and prove nothing.
+//     payment (burnt; Invalid, as an output whose spend key the payer
+//     chose is; Spent, which the list cannot show this wallet did; a status
+//     this package does not know; spendable by a condition the payer
+//     controls; frozen; or in another resource). Count an output when it is
+//     first seen Unspent with no problem. Memos, sender addresses, spend
+//     keys and destination tags are chosen by the payer and prove nothing.
 //
 // # Migrating from a hand-written client
 //
@@ -100,7 +111,9 @@
 //   - Endpoint: New appends /json_rpc only to a URL with no path. A client
 //     that always appended it to a configured base URL must keep doing so
 //     when the base has a path: behind a proxy, pass
-//     "https://host/walletd/json_rpc", not "https://host/walletd".
+//     "https://host/walletd/json_rpc", not "https://host/walletd". A wrong
+//     path shows up as "HTTP 200, response is not JSON-RPC" (the daemon's
+//     web UI page), not as a 404.
 //   - Account references are always sent tagged ({"Name": ...} or
 //     {"ComponentAddress": ...}), never as a bare string. A setting that held
 //     either and was sent bare becomes ParseComponentAddressOrName(setting),
@@ -126,7 +139,7 @@
 //     matching message text is not supported. A retry loop becomes: settle
 //     the ambiguous outcome first (ErrAmbiguousSubmit says how), then send
 //     again only if the first attempt did not land. Read daemon codes with
-//     jsonrpc.ErrorCode or the Is functions.
+//     the Is functions (jsonrpc.ErrorCode also reports a proxy's code).
 //   - Error texts: a daemon's JSON-RPC error reads
 //     "walletd: <method>: daemon error <code>: <message>" (hand-written
 //     clients often wrote "wallet daemon error <code>"), and a response that

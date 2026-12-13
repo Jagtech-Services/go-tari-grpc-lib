@@ -18,6 +18,12 @@ func callErr(method string, err error) error { return fmt.Errorf("%s: %w", metho
 
 func rpcErr(code int) error { return &jsonrpc.Error{Code: code, Message: "x"} }
 
+// relayedErr is a JSON-RPC error object that came with HTTP status status: a
+// proxy's, since the daemon answers every JSON-RPC call with 200.
+func relayedErr(status, code int) error {
+	return &jsonrpc.Error{Code: code, Message: "x", HTTPStatus: status}
+}
+
 func httpErr(status int) error { return &jsonrpc.HTTPError{StatusCode: status} }
 
 func TestErrorHelpers(t *testing.T) {
@@ -35,6 +41,14 @@ func TestErrorHelpers(t *testing.T) {
 		{rpcErr(500), false, false, false, false, false, false},
 		{httpErr(421), false, false, false, false, false, true},
 		{rpcErr(421), false, false, false, false, false, false},
+		// A JSON-RPC error object that came with a status other than 200 is
+		// not the daemon's: its code is ignored and its status read instead.
+		{relayedErr(200, 404), false, true, false, false, false, false},
+		{relayedErr(404, 404), false, false, false, false, false, false},
+		{relayedErr(502, -32602), false, false, false, false, false, false},
+		{relayedErr(502, 1003), false, false, false, false, false, false},
+		{relayedErr(401, 401), true, false, false, false, false, false},
+		{relayedErr(421, 0), false, false, false, false, false, true},
 		{io.ErrUnexpectedEOF, false, false, false, false, false, false},
 		{nil, false, false, false, false, false, false},
 	} {
@@ -154,6 +168,56 @@ func TestAmbiguousError_Unwraps(t *testing.T) {
 	plain := wrapCallError(MethodAccountsGet, false, callErr(MethodAccountsGet, io.EOF))
 	if !errors.Is(plain, io.EOF) || !strings.HasPrefix(plain.Error(), "walletd: accounts.get: ") {
 		t.Errorf("plain = %v", plain)
+	}
+}
+
+// TestSubmit_RelayedJSONRPCErrorIsAmbiguous: a proxy that forwarded a
+// transfer and then answered 5xx with a JSON-RPC error object of its own must
+// not have that object's code read as the daemon refusing the call before
+// submitting. Only its HTTP status can show that, as for any proxy answer.
+func TestSubmit_RelayedJSONRPCErrorIsAmbiguous(t *testing.T) {
+	for _, tc := range []struct {
+		status, code int
+		ambiguous    bool
+	}{
+		{502, CodeInvalidParams, true},
+		{504, CodeInvalidRequest, true},
+		{503, CodeParseError, true},
+		{500, CodeMethodNotFound, true},
+		{409, CodeUnauthorized, true},
+		{499, CodeNotFound, true},
+		// Statuses that are refusals of the request itself stay so.
+		{401, CodeUnauthorized, false},
+		{429, CodeGeneralError, false},
+		// The daemon's own answer (200) is classified by its code.
+		{200, CodeInvalidParams, false},
+		{200, CodeGeneralError, true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(tc.status)
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"error":{"code":%d,"message":"upstream said no"}}`, tc.code)
+		}))
+		c, err := New(srv.URL, WithAPIKey("tw_key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		payer, _ := ParsePublicKey(payerKey)
+		_, err = c.Transfer(context.Background(), AccountsTransferRequest{
+			Amount: mustAmount(t, "1000"), ResourceAddress: mustResource(t, nativeRes), DestinationPublicKey: payer, MaxFee: 2000,
+		})
+		srv.Close()
+		var re *jsonrpc.Error
+		if !errors.As(err, &re) || re.Code != tc.code || re.HTTPStatus != tc.status {
+			t.Fatalf("HTTP %d code %d: err = %v", tc.status, tc.code, err)
+		}
+		if got := IsAmbiguousSubmit(err); got != tc.ambiguous {
+			t.Errorf("HTTP %d code %d: ambiguous = %v, want %v (%v)", tc.status, tc.code, got, tc.ambiguous, err)
+		}
+		if got := IsInvalidParams(err); got != (tc.status == 200 && tc.code == CodeInvalidParams) {
+			t.Errorf("HTTP %d code %d: IsInvalidParams = %v", tc.status, tc.code, got)
+		}
 	}
 }
 

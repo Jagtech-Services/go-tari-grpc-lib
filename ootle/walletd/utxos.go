@@ -14,7 +14,8 @@ func init() {
 }
 
 // OutputStatus is the wallet's status of one of its stealth outputs. A status
-// this package does not know is kept as the daemon wrote it.
+// this package does not know is kept as the daemon wrote it, and
+// UTXO.CreditProblem refuses it.
 //
 // Upstream: crates/wallet/sdk/src/models/confidential_output.rs#OutputStatus
 type OutputStatus string
@@ -23,7 +24,9 @@ type OutputStatus string
 const (
 	// OutputUnspent: available for spending.
 	OutputUnspent OutputStatus = "Unspent"
-	// OutputSpent: spent.
+	// OutputSpent: spent. This does not show that this wallet spent it:
+	// upstream also marks Spent an output it held as Invalid once whoever
+	// holds its key spends it (see UTXO.CreditProblem).
 	OutputSpent OutputStatus = "Spent"
 	// OutputLockedForSpend: an input of a pending transaction of this
 	// wallet; Spent once that is accepted.
@@ -31,8 +34,15 @@ const (
 	// OutputLockedUnconfirmed: an output of a pending transaction; Unspent
 	// once that is accepted.
 	OutputLockedUnconfirmed OutputStatus = "LockedUnconfirmed"
-	// OutputInvalid: the output's encrypted value or mask does not open
-	// correctly, so it is not counted in the balance.
+	// OutputInvalid: the wallet could not confirm the output as this
+	// account's own, so it does not count it in the balance and will not
+	// spend it. Upstream stores as Invalid an output that decrypts under
+	// the account's view key but whose spend key is not the account's
+	// stealth address (the Key may be the payer's own), and an output with
+	// a condition tree seen by a view-only account
+	// (crates/wallet/sdk/src/apis/stealth_outputs.rs, validate_utxo). Its
+	// value and memo are still shown, decrypted, and someone else may be
+	// able to spend it. Never credit it.
 	OutputInvalid OutputStatus = "Invalid"
 	// OutputBurnt: the resource's issuer burnt the output; its value is
 	// destroyed.
@@ -57,7 +67,9 @@ type UTXO struct {
 	// make the whole list unreadable.
 	SenderAddress *string `json:"sender_address"`
 	// Auth is how the output may be spent. Only ootle.SpendAuthKey leaves it
-	// to the receiving account alone.
+	// to a single key, and the payer chooses that key: the wallet marks an
+	// output whose key is not the account's OutputInvalid (see
+	// CreditProblem).
 	Auth ootle.SpendAuthorization `json:"auth"`
 	// IsBurnt is set when the resource's issuer burnt the output.
 	IsBurnt bool `json:"is_burnt"`
@@ -180,18 +192,41 @@ func (u UTXO) DestinationTag() []byte {
 // CreditProblem says why u must not be counted as a payment to the wallet's
 // owner, or "" if it may be. resource is the resource payments are accepted
 // in, in any form ootle.SameResource reads; "" skips that check. An output is
-// counted only if it is not burnt, only the receiving account's key can spend
+// counted only if it is not burnt, the wallet holds it as the account's own
+// (status Unspent, LockedForSpend or LockedUnconfirmed), only a key can spend
 // it (ootle.SpendAuthKey: a payer who pays with a condition tree naming their
 // own key can take the output back after the goods have shipped), it is not
 // frozen, and it is in resource. The checks run in that order and the first
 // failing one is reported.
 //
-// Status other than Burnt is the caller's business: for example an output
-// still LockedUnconfirmed, or one already Spent by the wallet itself.
+// SpendAuthKey alone does not show whose key it is: the payer chooses it. The
+// wallet stores an output whose key is not the account's stealth address as
+// Invalid, with its value and memo still shown, so Invalid is refused, as is
+// any status this package does not know.
+//
+// Spent is refused too, because the list cannot show that this wallet spent
+// the output: upstream also marks Spent an output it held as Invalid once its
+// real key holder spends it, so a payer who paid with their own key and took
+// the output back shows as Spent, Key, with the expected value and
+// destination tag. Count an output when you first see it Unspent (or
+// LockedForSpend) with no problem; one first seen Spent or Invalid needs
+// manual review. An output counted that way stays counted when it later turns
+// Spent (only the account's key could spend it): do not call CreditProblem
+// again to take the count back.
+//
+// IsOnChain is the caller's business: an output not yet on chain (for example
+// LockedUnconfirmed, an output of the wallet's own pending transaction) may
+// never be. Treat it as received only once IsOnChain is set.
 func (u UTXO) CreditProblem(resource string) string {
 	switch {
 	case u.IsBurnt || u.Status == OutputBurnt:
 		return "it is burnt: the resource's issuer destroyed its value"
+	case u.Status == OutputInvalid:
+		return "the wallet marked it Invalid: its spend key is not this account's stealth address (the payer may hold it), or a view-only account cannot rule out its conditions"
+	case u.Status == OutputSpent:
+		return "it is Spent: the list cannot show that this wallet spent it, as the wallet also marks Spent an output it held as Invalid once its real key holder spends it; count it only if you counted it while it was Unspent"
+	case u.Status != OutputUnspent && u.Status != OutputLockedForSpend && u.Status != OutputLockedUnconfirmed:
+		return fmt.Sprintf("its status %q is not one this package knows to be the account's own", u.Status)
 	case u.Auth.Kind != ootle.SpendAuthKey:
 		return fmt.Sprintf("its spend authorization is %s, not Key: the merchant's key alone does not control it, and whoever its conditions name may take it back", u.Auth.Kind)
 	case u.IsFrozen:
@@ -234,8 +269,9 @@ func (r *StealthUTXOsListResponse) UnmarshalJSON(data []byte) error {
 // The list is decoded as it arrives and only kept outputs are retained: it
 // grows with every output an account has ever received, and anyone who knows
 // an account's address can add to it by sending dust, so it can exceed any
-// fixed response limit (WithMaxResponseBytes does not apply). Bound the call
-// with ctx. Every output is still checked for its required members; one that
+// fixed response limit. The list as a whole is not limited by
+// WithMaxResponseBytes, but each output is: one larger fails with
+// jsonrpc.ErrResponseTooLarge. Bound the call with ctx. Every output is still checked for its required members; one that
 // is malformed fails the whole call, so a partial list is never returned.
 // keep must not retain the pointer it is given.
 func (c *Client) ListStealthUTXOs(ctx context.Context, req StealthUTXOsListRequest, keep func(*UTXO) bool) ([]UTXO, error) {

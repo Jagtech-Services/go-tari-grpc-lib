@@ -516,7 +516,10 @@ func (r *TransactionGetResultResponse) UnmarshalJSON(data []byte) error {
 
 // Outcome decides the transaction's outcome (see Outcome). The response
 // carries no final_fee, so FinalFee is the result's FeeReceipt.TotalFeesPaid
-// (what the wallet records as final_fee), and no invalid reason.
+// (what the wallet records as final_fee), and no invalid reason: an
+// OutcomeInvalidTransaction from it has no InvalidReason, so Expired is false
+// even for an expired transaction. Read the reason with GetTransaction before
+// acting on it.
 func (r TransactionGetResultResponse) Outcome() (Outcome, error) {
 	if err := checkResultFor(r.TransactionID, r.Result); err != nil {
 		return Outcome{}, err
@@ -584,8 +587,10 @@ func (r *TransactionWaitResultResponse) UnmarshalJSON(data []byte) error {
 
 // Outcome decides the transaction's outcome (see Outcome). A wait that timed
 // out is OutcomePending with TimedOut set, whatever status it reports. The
-// response carries no invalid reason: use GetTransaction (or
-// WaitTransactionOutcome) for it.
+// response carries no invalid reason: an OutcomeInvalidTransaction from it has
+// no InvalidReason, so Expired is false even for an expired transaction. Use
+// GetTransaction (or WaitTransactionOutcome) for the reason before acting on
+// it.
 func (r TransactionWaitResultResponse) Outcome() (Outcome, error) {
 	if r.TimedOut {
 		return Outcome{Kind: OutcomePending, TimedOut: true}, nil
@@ -665,8 +670,12 @@ func (c *Client) WaitTransactionResult(ctx context.Context, id TransactionID, ti
 // out, it follows with GetTransaction and returns that outcome, which also
 // catches a transaction the daemon recorded as Rejected without a result (see
 // WaitTransactionResult); a timed-out wait whose follow-up is still pending
-// keeps TimedOut set. If the follow-up fails, the wait's own outcome is
-// returned. An OutcomePending result is never final: wait again.
+// keeps TimedOut set. If the follow-up of a timed-out wait fails, the
+// timed-out OutcomePending is returned. If the follow-up of an
+// InvalidTransaction fails, the call fails: without its reason the outcome
+// cannot be told from an expired one (Outcome.Expired). An OutcomePending
+// result is never final: wait again. An OutcomeInvalidTransaction never
+// proves that the transaction cannot commit: see OutcomeInvalidTransaction.
 func (c *Client) WaitTransactionOutcome(ctx context.Context, id TransactionID, timeout time.Duration) (Outcome, error) {
 	w, err := c.WaitTransactionResult(ctx, id, timeout)
 	if err != nil {
@@ -681,6 +690,10 @@ func (c *Client) WaitTransactionOutcome(ctx context.Context, id TransactionID, t
 	}
 	g, err := c.GetTransaction(ctx, id)
 	if err != nil {
+		if o.Kind == OutcomeInvalidTransaction {
+			return Outcome{}, fmt.Errorf("walletd: %s: the transaction is InvalidTransaction, but reading its reason failed, so it may have expired rather than been refused: %w",
+				MethodTransactionsWaitResult, trimPrefix(err))
+		}
 		return o, nil
 	}
 	got, err := g.Outcome()
@@ -782,12 +795,13 @@ func (w WalletTransaction) Outcome() (Outcome, error) {
 //
 // The list is decoded as it arrives and only kept records are retained: the
 // daemon returns every transaction the wallet ever stored, with its full
-// result and certificates, so it can exceed any fixed response limit
-// (WithMaxResponseBytes does not apply). Bound the call with ctx. keep may
-// drop members it does not need (for example Transaction and QCs) to save
-// memory. Every record is still checked for its required members; one that is
-// malformed fails the whole call, so a partial list is never returned. keep
-// must not retain the pointer it is given.
+// result and certificates, so it can exceed any fixed response limit. The
+// list as a whole is not limited by WithMaxResponseBytes, but each record is:
+// one larger fails with jsonrpc.ErrResponseTooLarge. Bound the call with ctx.
+// keep may drop members it does not need (for example Transaction and QCs) to
+// save memory. Every record is still checked for its required members; one
+// that is malformed fails the whole call, so a partial list is never
+// returned. keep must not retain the pointer it is given.
 func (c *Client) ListTransactions(ctx context.Context, req TransactionGetAllRequest, keep func(*WalletTransaction) bool) ([]WalletTransaction, error) {
 	var kept []WalletTransaction
 	decode := streamListMember("transactions", func(_ int, raw json.RawMessage) error {

@@ -110,13 +110,29 @@ func (e *ambiguousError) Unwrap() []error {
 	return []error{ErrAmbiguousSubmit, ootle.ErrAmbiguousSubmit, e.err}
 }
 
-// rpcCode returns the code of the JSON-RPC error err wraps.
-func rpcCode(err error) (int, bool) { return jsonrpc.ErrorCode(err) }
+// rpcCode returns the code of the JSON-RPC error err wraps, if the daemon
+// sent it: the daemon answers every JSON-RPC call with HTTP 200, so an error
+// object that came with another status is a proxy's (jsonrpc.Error.Relayed),
+// and its code says nothing about what the daemon did. httpStatus reports
+// that status instead.
+func rpcCode(err error) (int, bool) {
+	var re *jsonrpc.Error
+	if errors.As(err, &re) && !re.Relayed() {
+		return re.Code, true
+	}
+	return 0, false
+}
 
+// httpStatus returns the HTTP status of an answer that was not the daemon's
+// JSON-RPC answer: a *jsonrpc.HTTPError, or a relayed JSON-RPC error object.
 func httpStatus(err error) (int, bool) {
 	var he *jsonrpc.HTTPError
 	if errors.As(err, &he) {
 		return he.StatusCode, true
+	}
+	var re *jsonrpc.Error
+	if errors.As(err, &re) && re.Relayed() {
+		return re.HTTPStatus, true
 	}
 	return 0, false
 }
@@ -134,8 +150,10 @@ func IsUnauthorized(err error) bool {
 }
 
 // IsNotFound reports whether err is JSON-RPC code 404: the named account,
-// transaction or other entity does not exist. An HTTP 404 (a wrong URL path) is
-// not "not found" in this sense.
+// transaction or other entity does not exist. An HTTP error is never "not
+// found" in this sense: a proxy's 404, or the HTTP 200 HTML page the daemon
+// itself answers a wrong URL path with (its web UI), which surfaces as a
+// *jsonrpc.HTTPError with StatusCode 200.
 func IsNotFound(err error) bool {
 	code, ok := rpcCode(err)
 	return ok && code == CodeNotFound
@@ -181,7 +199,10 @@ func IsAmbiguousSubmit(err error) bool { return errors.Is(err, ErrAmbiguousSubmi
 // submitted. CodeInvalidRequest, CodeMethodNotFound and the CodeInvalidParams
 // of params that do not deserialize are raised before dispatch for every
 // method; every handler listed also raises CodeInvalidParams itself only
-// before submitting, so it is listed for each.
+// before submitting, so it is listed for each. TestUpstreamDrift fingerprints
+// every handler and the helpers these claims rest on
+// (testdata/upstream-handler-fingerprints.txt), so any change to them fails
+// the drift check until this table has been reviewed again.
 //
 // Codes never listed, so always ambiguous for these methods:
 // CodeInternalError (-32603, raised when serializing a successful result
@@ -247,8 +268,11 @@ var preSubmitCodes = map[string][]int{
 // not JSON-RPC, always mean the request was refused before any method ran:
 // statuses about the request itself (its syntax, size, headers, path, HTTP
 // method, credentials or rate), which the daemon's middleware (host check 421,
-// malformed Authorization header 400, wrong path 404, wrong HTTP method 405)
-// and proxies send instead of forwarding it. Other statuses are not on the
+// malformed Authorization header 400, wrong HTTP method 405) and proxies (a
+// wrong path 404) send instead of forwarding it. The daemon itself answers a
+// wrong path with its web UI, HTTP 200 and HTML, which is not on the list, so
+// a submitting method sent to a wrong path is reported as ambiguous although
+// nothing ran. Other statuses are not on the
 // list because they can be sent after the request was forwarded while the
 // daemon runs the method: 408 (a proxy's idle or stream timeout, for example
 // Envoy's after 5 minutes without response headers, which accounts.transfer
@@ -274,10 +298,12 @@ var refusedBeforeForwarding = map[int]bool{
 // certain nothing was submitted when:
 //
 //   - err wraps jsonrpc.ErrNotSent (the request never left this process);
-//   - err is an answer that is not JSON-RPC with a status in
-//     refusedBeforeForwarding: a refusal, by the daemon's middleware or a
-//     proxy, of the request itself before any method ran;
-//   - err is JSON-RPC CodeParseError, CodeInvalidRequest or
+//   - err is an answer that is not the daemon's JSON-RPC answer (not
+//     JSON-RPC, or a JSON-RPC error that came with a status other than 200,
+//     which only a proxy sends) with a status in refusedBeforeForwarding: a
+//     refusal, by the daemon's middleware or a proxy, of the request itself
+//     before any method ran;
+//   - err is the daemon's JSON-RPC CodeParseError, CodeInvalidRequest or
 //     CodeMethodNotFound (raised before dispatch), or a code preSubmitCodes
 //     lists for method.
 //

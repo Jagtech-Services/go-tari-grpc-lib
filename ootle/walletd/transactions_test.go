@@ -439,6 +439,9 @@ func TestWaitTransactionOutcome(t *testing.T) {
 		timedOut bool
 		reason   string
 		gets     int
+		// wantErr, when set, is a phrase the error must contain; the call
+		// must then fail rather than return an outcome.
+		wantErr string
 	}{
 		{name: "accepted", wait: rawResult(string(readOutcome(t, "wait_accept"))), kind: OutcomeAccepted},
 		{name: "fee only", wait: rawResult(string(readOutcome(t, "wait_fee_only"))), kind: OutcomeOnlyFeeAccepted,
@@ -447,8 +450,12 @@ func TestWaitTransactionOutcome(t *testing.T) {
 		{name: "invalid: reason from transactions.get", wait: rawResult(string(readOutcome(t, "wait_invalid"))),
 			get: rawResult(string(readOutcome(t, "get_invalid"))), kind: OutcomeInvalidTransaction, gets: 1,
 			reason: "Transaction rejected by the indexer: input " + vaultID1 + " is DOWN"},
+		// PAY-2/DOC-3: without its reason an InvalidTransaction cannot be
+		// told from an expired one, so the call fails instead of returning
+		// a final outcome whose Expired reads false.
 		{name: "invalid: lookup fails", wait: rawResult(string(readOutcome(t, "wait_invalid"))),
-			get: rpcError(500, "db locked"), kind: OutcomeInvalidTransaction, gets: 1},
+			get: rpcError(500, "db locked"), gets: 1,
+			wantErr: "walletd: transactions.wait_result: the transaction is InvalidTransaction, but reading its reason failed, so it may have expired rather than been refused: transactions.get: daemon error 500: db locked"},
 		// Upstream gap: a stored Rejected transaction without a result
 		// makes wait_result time out.
 		{name: "timed out: rejected without result", wait: rawResult(string(readOutcome(t, "wait_timed_out_rejected"))),
@@ -465,6 +472,18 @@ func TestWaitTransactionOutcome(t *testing.T) {
 			}
 			f := newFakeWalletd(t, handlers)
 			o, err := f.client(t, WithAPIKey("k")).WaitTransactionOutcome(ctx, id, time.Second)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("outcome %+v, err %v; want an error containing %q", o, err, tc.wantErr)
+				}
+				if code, ok := jsonrpc.ErrorCode(err); !ok || code != 500 {
+					t.Errorf("the lookup's error is not wrapped: %v", err)
+				}
+				if o != (Outcome{}) {
+					t.Errorf("outcome %+v returned with the error", o)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

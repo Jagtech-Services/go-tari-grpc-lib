@@ -156,9 +156,11 @@ func TestListStealthUTXOs_SenderAndBurnt(t *testing.T) {
 func TestUTXO_CreditProblem(t *testing.T) {
 	key := strings.Repeat("ab", 32)
 	const (
-		authProblem   = "its spend authorization is %s, not Key: the merchant's key alone does not control it, and whoever its conditions name may take it back"
-		frozenProblem = "it is frozen: nobody can spend it until the resource's issuer unfreezes it"
-		burntProblem  = "it is burnt: the resource's issuer destroyed its value"
+		authProblem    = "its spend authorization is %s, not Key: the merchant's key alone does not control it, and whoever its conditions name may take it back"
+		frozenProblem  = "it is frozen: nobody can spend it until the resource's issuer unfreezes it"
+		burntProblem   = "it is burnt: the resource's issuer destroyed its value"
+		invalidProblem = "the wallet marked it Invalid: its spend key is not this account's stealth address (the payer may hold it), or a view-only account cannot rule out its conditions"
+		spentProblem   = "it is Spent: the list cannot show that this wallet spent it, as the wallet also marks Spent an output it held as Invalid once its real key holder spends it; count it only if you counted it while it was Unspent"
 	)
 	for _, tc := range []struct {
 		name     string
@@ -195,8 +197,22 @@ func TestUTXO_CreditProblem(t *testing.T) {
 			kind: ootle.SpendAuthKey, frozen: true, problem: burntProblem, anyRes: burntProblem},
 		{name: "burnt status", edit: func(u *utxoFixture) { u.status = "Burnt"; u.auth = `{"Script":"` + key + `"}` },
 			kind: ootle.SpendAuthScript, problem: burntProblem, anyRes: burntProblem},
-		{name: "spent is the caller's business", edit: func(u *utxoFixture) { u.status = "Spent" }, kind: ootle.SpendAuthKey},
-		{name: "unknown status kept", edit: func(u *utxoFixture) { u.status = "Quarantined" }, kind: ootle.SpendAuthKey},
+		// PAY-1/DOC-1: a payer who pays with their own key gets an output
+		// the wallet stores as Invalid, with its value and memo shown.
+		{name: "invalid with the payer's key", edit: func(u *utxoFixture) {
+			u.status = "Invalid"
+			u.auth = `{"Key":"` + payerKey + `"}`
+			u.memo = tagMemo(invoiceTag, "")
+		}, kind: ootle.SpendAuthKey, problem: invalidProblem},
+		{name: "invalid script", edit: func(u *utxoFixture) { u.status = "Invalid"; u.auth = `{"Script":"` + key + `"}` },
+			kind: ootle.SpendAuthScript, problem: invalidProblem},
+		// PAY-3: the payer's reclaim of such an output marks it Spent.
+		{name: "spent is refused", edit: func(u *utxoFixture) { u.status = "Spent" }, kind: ootle.SpendAuthKey,
+			problem: spentProblem},
+		{name: "unknown status refused", edit: func(u *utxoFixture) { u.status = "Quarantined" }, kind: ootle.SpendAuthKey,
+			problem: `its status "Quarantined" is not one this package knows to be the account's own`},
+		{name: "locked for spend", edit: func(u *utxoFixture) { u.status = "LockedForSpend" }, kind: ootle.SpendAuthKey},
+		{name: "locked unconfirmed", edit: func(u *utxoFixture) { u.status = "LockedUnconfirmed"; u.onChain = false }, kind: ootle.SpendAuthKey},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fx := newUTXO(utxoID1)
@@ -338,6 +354,35 @@ func TestListStealthUTXOs_Keep(t *testing.T) {
 	// A kept output's tag survives the copy.
 	if string(kept[1].DestinationTag()) != invoiceTag {
 		t.Errorf("tag = %q", kept[1].DestinationTag())
+	}
+}
+
+// TestListStealthUTXOs_PayerKeyNotCredited (PAY-1, PAY-3, DOC-1): a payer who
+// pays with an output whose Key is their own gets it listed as Invalid, with
+// the value and the invoice's tag shown, and as Spent once they take it back.
+// The payment-watch recipe (CreditProblem and the tag) keeps neither; it keeps
+// the merchant's own Unspent output.
+func TestListStealthUTXOs_PayerKeyNotCredited(t *testing.T) {
+	invalid := newUTXO(utxoID1)
+	invalid.status, invalid.auth, invalid.memo = "Invalid", `{"Key":"`+payerKey+`"}`, tagMemo(invoiceTag, "")
+	invalid.value = `"1000000000"`
+	reclaimed := invalid
+	reclaimed.id, reclaimed.status = utxoID2, "Spent"
+	paid := newUTXO(fmt.Sprintf("%064x", 3))
+	paid.memo = tagMemo(invoiceTag, "")
+	f := newFakeWalletd(t, map[string]handler{MethodStealthUTXOsList: rawResult(utxoList(invalid, reclaimed, paid))})
+	kept, err := f.client(t, WithAPIKey("k")).ListStealthUTXOs(context.Background(),
+		StealthUTXOsListRequest{ResourceAddress: mustResource(t, nativeRes)},
+		func(u *UTXO) bool {
+			return u.CreditProblem(ootle.NativeTariResourceAddress) == "" && string(u.DestinationTag()) == invoiceTag
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) != 1 || kept[0].Address.ID.String() != paid.id {
+		for _, u := range kept {
+			t.Errorf("credited: status=%s auth=%s value=%s", u.Status, u.Auth.Kind, u.Value)
+		}
 	}
 }
 

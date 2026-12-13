@@ -52,7 +52,13 @@ func (r AccountsGetBalancesResponse) Find(resource ootle.ResourceAddress) (Balan
 
 // BalanceEntry is an account's balance of one resource. For a stealth or
 // confidential resource, Balance is the revealed part and
-// ConfidentialBalance the blinded part; the spendable total is their sum.
+// ConfidentialBalance the blinded part. For a stealth resource,
+// ConfidentialBalance is the sum of every Unspent, non-burnt stealth output
+// the wallet holds for the account (accounts.get_balances): frozen outputs,
+// outputs a view-only account cannot spend and outputs whose condition tree
+// a payer may still satisfy are included. Their sum (Total) is therefore
+// neither a spendable nor a creditable figure. For received payments use
+// ListStealthUTXOs with UTXO.CreditProblem.
 //
 // Upstream: clients/wallet_daemon_client/src/types.rs#BalanceEntry
 type BalanceEntry struct {
@@ -73,7 +79,8 @@ func (b *BalanceEntry) UnmarshalJSON(data []byte) error {
 }
 
 // Total returns Balance plus ConfidentialBalance, and false if the sum
-// overflows.
+// overflows. It is not what the wallet can spend, nor what it has received:
+// see BalanceEntry.
 func (b BalanceEntry) Total() (ootle.Amount, bool) { return b.Balance.Add(b.ConfidentialBalance) }
 
 // BalanceChangeSourceType is the kind of event that changed a balance.
