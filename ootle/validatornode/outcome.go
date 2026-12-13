@@ -24,7 +24,10 @@ const (
 	// says why. The node's FinalDecision for it is Commit.
 	OutcomeOnlyFeeAccepted OutcomeKind = "OnlyFeeAccepted"
 	// OutcomeRejected: the transaction was aborted and nothing of it was
-	// committed (upstream Reject). Outcome.Reason says why.
+	// committed (upstream Reject). Outcome.Reason says why. This is not final
+	// before the transaction's max_epoch has passed: consensus sequences an
+	// aborted transaction again when it is resubmitted, and it may then
+	// commit (crates/consensus/src/hotstuff/on_receive_new_transaction.rs).
 	OutcomeRejected OutcomeKind = "Rejected"
 )
 

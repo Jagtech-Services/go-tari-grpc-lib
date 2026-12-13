@@ -3,6 +3,7 @@ package validatornode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -95,6 +96,11 @@ func New(baseURL string, opts ...Option) (*Client, error) {
 // The error wraps the *jsonrpc.Error or *jsonrpc.HTTPError the node answered
 // with, if any. For submit_transaction (MethodInfo.Submits) it also wraps
 // ErrAmbiguousSubmit unless it is certain the transaction was not submitted.
+// The node sends every JSON-RPC answer with HTTP status 200: a JSON-RPC error
+// that comes with another status is a proxy's. Its *jsonrpc.Error is still
+// wrapped, so jsonrpc.ErrorCode reports its code, but the Is* helpers do not
+// match it and, for submit_transaction, only its HTTP status can show that
+// nothing was submitted (see ErrAmbiguousSubmit).
 //
 // The node authenticates no caller: the state-changing methods are open to
 // anyone who can reach its JSON-RPC port.
@@ -123,6 +129,10 @@ func nonNullParams(params any) any {
 func (c *Client) call(ctx context.Context, method string, params, result any) error {
 	var raw json.RawMessage
 	err := c.rpc.Call(ctx, method, params, &raw)
+	var rpcErr *jsonrpc.Error
+	if errors.As(err, &rpcErr) && rpcErr.Relayed() {
+		err = &relayedError{status: rpcErr.HTTPStatus, err: err}
+	}
 	if err == nil && result != nil {
 		if derr := c.decode(raw, result); derr != nil {
 			err = &invalidResponseError{method: method, err: derr}

@@ -2,6 +2,7 @@ package validatornode
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -13,7 +14,11 @@ import (
 // applications/tari_validator_node/src/json_rpc/jrpc_errors.rs and
 // handlers.rs, and axum-jrpc 0.8 for the standard codes). The node sends every
 // JSON-RPC answer, error or not, with HTTP status 200. Branch on these codes,
-// never on message text.
+// never on message text, with the Is* helpers where there is one: a JSON-RPC
+// error that comes with any other status was written by something between the
+// client and the node, such as a proxy, and says nothing about what the node
+// did. The helpers do not match it, although jsonrpc.ErrorCode still reports
+// its code (see Call).
 const (
 	// CodeParseError is the standard JSON-RPC code for a body that is not
 	// JSON. The v0.57.0 node never sends it: axum-jrpc 0.8 answers a
@@ -72,8 +77,10 @@ var ErrInvalidResponse = errors.New("validatornode: invalid response")
 // ErrAmbiguousSubmit is wrapped into the error of a submit_transaction call
 // (see Call) that may have submitted the transaction although it failed: the
 // request may have reached the node (a transport failure or timeout after a
-// connection was made), the node failed after handing the transaction to its
-// mempool (CodeInternalError), or its answer could not be read or decoded.
+// connection was made, or a proxy's error answer, JSON-RPC or not, other than
+// a refusal of the request itself), the node failed after handing the
+// transaction to its mempool (CodeInternalError), or its answer could not be
+// read or decoded.
 // The transaction may still be propagated and finalize.
 //
 // Settle it by looking the transaction up by id before building a new one:
@@ -81,7 +88,10 @@ var ErrInvalidResponse = errors.New("validatornode: invalid response")
 // the indexer), read through GetTransactionResultResponse.Outcome, since a
 // Commit decision includes a fee-only acceptance whose instructions had no
 // effect. CodeNotFound there means only that this node has no finalized
-// result yet.
+// result yet. OutcomeRejected (an Abort) does not settle the submission before
+// the transaction's max_epoch has passed: consensus sequences an aborted id
+// again when it is resubmitted, so until the network's epoch is past max_epoch
+// a replacement must spend the same inputs.
 //
 // Resending the same transaction cannot spend twice (its id does not change),
 // but its answer says nothing about the first submission: a node that has
@@ -111,6 +121,22 @@ func (e *ambiguousError) Unwrap() []error {
 	return []error{ErrAmbiguousSubmit, ootle.ErrAmbiguousSubmit, e.err}
 }
 
+// relayedError is the error of a JSON-RPC error object that came with an HTTP
+// status other than 200. The node sends every JSON-RPC answer with 200, so this
+// one was written by something between the client and the node (a proxy or
+// load balancer, possibly after forwarding the request), and its code says
+// nothing about what the node did. It wraps the *jsonrpc.Error.
+type relayedError struct {
+	status int
+	err    error
+}
+
+func (e *relayedError) Error() string {
+	return fmt.Sprintf("%s (HTTP %d: not the node's answer, which comes with 200)", e.err, e.status)
+}
+
+func (e *relayedError) Unwrap() error { return e.err }
+
 func httpStatus(err error) (int, bool) {
 	var he *jsonrpc.HTTPError
 	if errors.As(err, &he) {
@@ -119,8 +145,18 @@ func httpStatus(err error) (int, bool) {
 	return 0, false
 }
 
+// nodeCode returns the code of the JSON-RPC error object the node answered
+// with, if any: not that of one another server answered with (relayedError).
+func nodeCode(err error) (int, bool) {
+	var re *relayedError
+	if errors.As(err, &re) {
+		return 0, false
+	}
+	return jsonrpc.ErrorCode(err)
+}
+
 func hasCode(err error, code int) bool {
-	c, ok := jsonrpc.ErrorCode(err)
+	c, ok := nodeCode(err)
 	return ok && c == code
 }
 
@@ -129,8 +165,9 @@ func hasCode(err error, code int) bool {
 // block for its current epoch). A node stores only what involves its own
 // shard group, and a result only once finalized, so this is not proof that a
 // transaction or substate does not exist on the network. An HTTP error is
-// never "not found" in this sense: a proxy's 404, or the HTTP 200 HTML page
-// the node itself answers a wrong URL path with (see IsHostRefused).
+// never "not found" in this sense: a proxy's 404 (even one whose body is a
+// JSON-RPC error with code 404), or the HTTP 200 HTML page the node itself
+// answers a wrong URL path with (see IsHostRefused).
 func IsNotFound(err error) bool { return hasCode(err, CodeNotFound) }
 
 // IsSubstateDown reports whether err is code 100: get_state on a substate
@@ -177,39 +214,76 @@ func IsHostRefused(err error) bool {
 // IsAmbiguousSubmit reports whether err wraps ErrAmbiguousSubmit.
 func IsAmbiguousSubmit(err error) bool { return errors.Is(err, ErrAmbiguousSubmit) }
 
+// refusedBeforeForwarding lists the HTTP statuses that, in an answer the node
+// did not write as JSON-RPC (one that is not JSON-RPC, or a JSON-RPC error
+// with a status other than 200), always mean the request was refused before
+// any handler ran: statuses about the request itself (its syntax, size,
+// headers, path, HTTP method, credentials or rate). Of these the node itself
+// sends 421 (its host check); the others come from a proxy that refused to
+// forward the request. The node answers a wrong path with its web UI, HTTP
+// 200 and HTML, which is not on the list, so a submission sent to a wrong path
+// is reported as ambiguous although nothing ran. Other statuses are not on the
+// list because a proxy can send them after it forwarded the request, while the
+// node handles it: 408 (an idle or stream timeout), 409, nginx's 499, every
+// 5xx, and any status not known here. walletd uses the same list.
+var refusedBeforeForwarding = map[int]bool{
+	400: true, // Bad Request
+	401: true, // Unauthorized
+	403: true, // Forbidden
+	404: true, // Not Found
+	405: true, // Method Not Allowed
+	407: true, // Proxy Authentication Required
+	411: true, // Length Required
+	413: true, // Content Too Large
+	414: true, // URI Too Long
+	415: true, // Unsupported Media Type
+	421: true, // Misdirected Request
+	429: true, // Too Many Requests
+	431: true, // Request Header Fields Too Large
+}
+
 // submitOutcomeUnknown reports whether err, the error of a submit_transaction
 // call, leaves open whether this call submitted the transaction. It is
 // certain it did not when:
 //
 //   - err wraps jsonrpc.ErrNotSent (the request never left this process);
-//   - err is an HTTP 4xx that is not JSON-RPC, other than 408: the node's
-//     host check (421), or a proxy's refusal (for example 404, 405 or 413),
-//     before the handler ran;
-//   - err is JSON-RPC CodeParseError (which only a proxy or another server
-//     sends), CodeMethodNotFound or CodeInvalidParams (raised before the
-//     handler submits), CodeInvalidOperation (a dry run, refused before
-//     submission) or CodeInvalidRequest (the request was refused before the
-//     handler ran, for example a body over 2 MiB, or the mempool's
-//     validation refused the transaction, which it then discards without
-//     propagating it).
+//   - err is an answer the node did not write as JSON-RPC (not JSON-RPC, or a
+//     JSON-RPC error with a status other than 200) whose status is in
+//     refusedBeforeForwarding: the node's host check (421), or a proxy's
+//     refusal (for example 404, 405 or 413), before the handler ran;
+//   - err is JSON-RPC, with HTTP status 200, CodeParseError (which only a
+//     proxy or another server sends), CodeMethodNotFound or
+//     CodeInvalidParams (raised before the handler submits),
+//     CodeInvalidOperation (a dry run, refused before submission) or
+//     CodeInvalidRequest (the request was refused before the handler ran,
+//     for example a body over 2 MiB, or the mempool's validation refused the
+//     transaction, which it then discards without propagating it).
 //
 // Anything else is ambiguous: a transport failure or timeout once a
-// connection existed, HTTP 408 or 5xx, an oversize or undecodable answer
-// (including the node's HTTP 200 web-UI page for a wrong path, although that
-// one submits nothing), CodeInternalError ("Mempool error", which the mempool
-// can raise after propagating the transaction) and any other code.
+// connection existed, HTTP 408, 409, 499, 5xx or any other status not in
+// refusedBeforeForwarding (with or without a JSON-RPC body), an oversize or
+// undecodable answer (including the node's HTTP 200 web-UI page for a wrong
+// path, although that one submits nothing), CodeInternalError ("Mempool
+// error", which the mempool can raise after propagating the transaction) and
+// any other code. TestUpstreamDrift fails when upstream changes
+// submit_transaction, is_transaction_validator_error or where the mempool
+// validates a transaction, on which this classification rests.
 func submitOutcomeUnknown(err error) bool {
 	if errors.Is(err, jsonrpc.ErrNotSent) {
 		return false
 	}
-	if code, ok := jsonrpc.ErrorCode(err); ok {
+	var re *relayedError
+	if errors.As(err, &re) {
+		return !refusedBeforeForwarding[re.status]
+	}
+	if code, ok := nodeCode(err); ok {
 		switch code {
 		case CodeParseError, CodeInvalidRequest, CodeMethodNotFound, CodeInvalidParams, CodeInvalidOperation:
 			return false
 		}
 		return true
 	}
-	if status, ok := httpStatus(err); ok && status >= 400 && status < 500 && status != http.StatusRequestTimeout {
+	if status, ok := httpStatus(err); ok && refusedBeforeForwarding[status] {
 		return false
 	}
 	return true

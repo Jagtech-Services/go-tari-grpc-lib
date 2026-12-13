@@ -178,6 +178,15 @@ func TestSubmitAmbiguity(t *testing.T) {
 	body := func(b string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(b)) }
 	}
+	// relayed answers with a JSON-RPC error and an HTTP status other than
+	// 200, as a JSON-RPC-aware proxy does; the node never does.
+	relayed := func(status, code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = w.Write(rpcErrorBody(code, "upstream error"))
+		}
+	}
 	tests := []setup{
 		{name: "connection refused", handler: nil, ambiguous: false},
 		{name: "parse error", handler: rpcErr(CodeParseError), ambiguous: false},
@@ -189,6 +198,16 @@ func TestSubmitAmbiguity(t *testing.T) {
 		{name: "proxy body limit 413", handler: status(http.StatusRequestEntityTooLarge), ambiguous: false},
 		{name: "proxy 404", handler: status(http.StatusNotFound), ambiguous: false},
 		{name: "proxy 401", handler: status(http.StatusUnauthorized), ambiguous: false},
+		{name: "proxy 400", handler: status(http.StatusBadRequest), ambiguous: false},
+		{name: "proxy 405", handler: status(http.StatusMethodNotAllowed), ambiguous: false},
+		{name: "proxy 429", handler: status(http.StatusTooManyRequests), ambiguous: false},
+		{name: "proxy conflict 409", handler: status(http.StatusConflict), ambiguous: true},
+		{name: "proxy too early 425", handler: status(http.StatusTooEarly), ambiguous: true},
+		{name: "client closed 499", handler: status(499), ambiguous: true},
+		{name: "unknown 4xx 460", handler: status(460), ambiguous: true},
+		{name: "relayed 404 invalid request", handler: relayed(http.StatusNotFound, CodeInvalidRequest), ambiguous: false},
+		{name: "relayed 409 invalid request", handler: relayed(http.StatusConflict, CodeInvalidRequest), ambiguous: true},
+		{name: "relayed 502 internal error", handler: relayed(http.StatusBadGateway, CodeInternalError), ambiguous: true},
 		{name: "mempool error", handler: rpcErr(CodeInternalError), ambiguous: true},
 		{name: "not found code", handler: rpcErr(CodeNotFound), ambiguous: true},
 		{name: "general error", handler: rpcErr(CodeGeneralError), ambiguous: true},
@@ -215,6 +234,14 @@ func TestSubmitAmbiguity(t *testing.T) {
 			case <-time.After(5 * time.Second):
 			}
 		}, timeout: 50 * time.Millisecond, ambiguous: true},
+	}
+	// A proxy's 5xx with a code that, from the node, would show nothing was
+	// submitted: the request may have reached the node before the proxy
+	// failed.
+	for _, st := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		for _, code := range []int{CodeParseError, CodeInvalidRequest, CodeMethodNotFound, CodeInvalidParams, CodeInvalidOperation} {
+			tests = append(tests, setup{name: "relayed " + itoa(st) + " code " + itoa(code), handler: relayed(st, code), ambiguous: true})
+		}
 	}
 	submit := SubmitTransactionRequest{Transaction: []byte(`{"V1":{}}`)}
 	for _, tt := range tests {
@@ -286,3 +313,63 @@ func TestAmbiguousErrorUnwrap(t *testing.T) {
 		t.Errorf("message %q does not say the transaction may have been submitted", amb.Error())
 	}
 }
+
+// TestRelayedJSONRPCError checks that a JSON-RPC error answered with an HTTP
+// status other than 200, which only something between the client and the node
+// sends, is not read as the node's: none of the helpers match it (a proxy's
+// JSON 404 is not IsNotFound), while the *jsonrpc.Error stays reachable. The
+// same answer with 200 is the node's. A WithHTTPClient transport does not
+// change this.
+func TestRelayedJSONRPCError(t *testing.T) {
+	// The error shape of Google APIs, which a gateway in front of the node
+	// may answer with.
+	const googleNotFound = `{"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}}`
+	tx := mustParse(t, ParseTransactionID, txID)
+	ownTransport := &http.Client{Transport: roundTripFunc(http.DefaultTransport.RoundTrip)}
+	for _, tt := range []struct {
+		name   string
+		status int
+		opts   []Option
+		helper string
+	}{
+		{"node 200", http.StatusOK, nil, "IsNotFound"},
+		{"proxy 404", http.StatusNotFound, nil, ""},
+		{"proxy 502", http.StatusBadGateway, nil, ""},
+		{"proxy 404, own http.Client", http.StatusNotFound, []Option{WithHTTPClient(ownTransport)}, ""},
+		{"node 200, own http.Client", http.StatusOK, []Option{WithHTTPClient(ownTransport)}, "IsNotFound"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			node := serveBody(t, tt.status, []byte(googleNotFound))
+			c, err := New(node.srv.URL, tt.opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.GetTransactionResult(context.Background(), tx)
+			if err == nil {
+				t.Fatal("no error")
+			}
+			for name, is := range codeHelpers {
+				if got := is(err); got != (name == tt.helper) {
+					t.Errorf("%s = %v (error: %v)", name, got, err)
+				}
+			}
+			var rpcErr *jsonrpc.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != CodeNotFound {
+				t.Errorf("errors.As *jsonrpc.Error: %#v", rpcErr)
+			}
+			if code, ok := jsonrpc.ErrorCode(err); !ok || code != CodeNotFound {
+				t.Errorf("ErrorCode = %d, %v", code, ok)
+			}
+			if !strings.HasPrefix(err.Error(), "validatornode: get_transaction_result: ") {
+				t.Errorf("error %q lacks the package and method prefix", err)
+			}
+			if relayed := strings.Contains(err.Error(), "HTTP "+itoa(tt.status)); relayed != (tt.status != http.StatusOK) {
+				t.Errorf("error %q: names the HTTP status = %v", err, relayed)
+			}
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

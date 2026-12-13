@@ -37,8 +37,8 @@
 //     node asked: a validator node stores what involves its own shard group,
 //     and a transaction result only once finalized. A transport failure, an
 //     HTTP error (421, the web UI's HTTP 200 for a wrong path, a proxy's 404
-//     or 5xx), a timeout or an oversize answer is never "not found" or
-//     "empty".
+//     or 5xx, even one whose body is a JSON-RPC error), a timeout or an
+//     oversize answer is never "not found" or "empty".
 //   - A transaction result's FinalDecision is Commit also when only its fee
 //     was committed and its main instructions were rejected. Use
 //     GetTransactionResultResponse.Outcome, which tells Accepted from
@@ -52,7 +52,11 @@
 //   - Errors are prefixed "validatornode: " and wrap the *jsonrpc.Error or
 //     *jsonrpc.HTTPError the node answered with, so errors.As works; an
 //     error wrapping jsonrpc.ErrNotSent proves the request never left. Branch
-//     on the codes (CodeNotFound, ...) and helpers, never on message text.
+//     on the codes (CodeNotFound, ...) with the helpers (IsNotFound, ...),
+//     never on message text. The node sends every JSON-RPC answer with HTTP
+//     status 200; the helpers do not match a JSON-RPC error that came with
+//     another status, which a proxy wrote, although jsonrpc.ErrorCode still
+//     reports its code.
 //
 // # Encodings
 //
