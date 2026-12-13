@@ -14,9 +14,11 @@ import (
 // substate addresses, FixedHash and Vec<u8> as number arrays, Duration as
 // {secs,nanos}, PrimitiveDateTime as "YYYY-MM-DD HH:MM:SS.f", NumPreshards as
 // its variant name. The values this package passes through undecoded
-// (blocks, transactions, executions, pool records, substate values, ABI
-// types) only need to be JSON of the right kind; they are representative,
-// not checked.
+// (transactions, executions, pool records, substate values, ABI types) only
+// need to be JSON of the right kind; they are representative, not checked.
+// The blocks are real: the storage Blocks of a three-block chain, written by
+// the v0.57.0 Block type's own serde (testdata/gen_block_fixtures.rs says how
+// to make them again, which a release that changes the Block type needs).
 //
 // Each case calls a method against a fake node serving the fixture and checks
 // the method name and the exact params sent, decodes the answer with unknown
@@ -312,8 +314,9 @@ func goldenCases(t *testing.T) []goldenCase {
 				return c.ListBlocks(ctx, ListBlocksRequest{FromID: &block, Limit: 10})
 			},
 			check: as(func(t *testing.T, r *ListBlocksResponse) {
-				if len(r.Blocks) != 1 {
-					t.Errorf("%d blocks", len(r.Blocks))
+				// The block named, then its parents.
+				if got := blockIDs(t, r.Blocks); len(got) != 2 || got[0] != blockID || got[1] != genesisBlockID {
+					t.Errorf("blocks %v", got)
 				}
 			}),
 		},
@@ -324,6 +327,9 @@ func goldenCases(t *testing.T) []goldenCase {
 				if r.TotalWasmExecutionPoints != 1500000 || r.MaxBlockValidationWeight != 2000000 {
 					t.Errorf("block = %+v", r)
 				}
+				if got := blockIDs(t, []json.RawMessage{r.Block}); got[0] != blockID {
+					t.Errorf("block %v", got)
+				}
 			}),
 		},
 		{
@@ -333,8 +339,8 @@ func goldenCases(t *testing.T) []goldenCase {
 				return c.GetBlocks(ctx, GetBlocksRequest{Limit: 10, Offset: 20, OrderingIndex: ptr(uint64(2)), Ordering: &desc})
 			},
 			check: as(func(t *testing.T, r *GetBlocksResponse) {
-				if len(r.Blocks) != 2 {
-					t.Errorf("%d blocks", len(r.Blocks))
+				if got := blockIDs(t, r.Blocks); len(got) != 2 || got[0] != tipBlockID || got[1] != blockID {
+					t.Errorf("blocks %v", got)
 				}
 			}),
 		},
@@ -463,6 +469,24 @@ func TestGoldenCoverage(t *testing.T) {
 			t.Errorf("method %s has no golden fixture", mi.Name)
 		}
 	}
+}
+
+// blockIDs returns the header ids of blocks passed through as raw JSON.
+func blockIDs(t *testing.T, blocks []json.RawMessage) []string {
+	t.Helper()
+	ids := make([]string, len(blocks))
+	for i, b := range blocks {
+		var v struct {
+			Header *struct {
+				ID *string `json:"id"`
+			} `json:"header"`
+		}
+		if err := json.Unmarshal(b, &v); err != nil || v.Header == nil || v.Header.ID == nil {
+			t.Fatalf("block %d has no header id: %v", i, err)
+		}
+		ids[i] = *v.Header.ID
+	}
+	return ids
 }
 
 // checkStateVersionsLayout checks a state_versions map has the layout

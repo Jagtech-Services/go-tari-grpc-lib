@@ -27,10 +27,14 @@ const (
 	saV3      = objectKey + "0000000000000003"
 	shardKey1 = "0f37a1c90e6d2b4f81c3d5e7f9a1b3c5d7e9f1a3b5c7d9e1f3a5b7c9d1e3f5a7" + "0000000000000000"
 	txID      = "8c1b7e2a5d6f4e3c9b0a1d2e3f405162738495a6b7c8d9eaf0b1c2d3e4f50617"
-	blockID   = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
-	template  = "8f3e5f6c1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5"
-	component = "component_" + objectKey
-	peer1     = "12D3L7AUxJ5fk7wTmMEW9cZ1g8q2kUj3rXbN4sYv6pHa9dWeRtQ"
+	// blockID is block1 of the block fixtures (testdata/gen_block_fixtures.rs),
+	// genesisBlockID its parent and tipBlockID its child.
+	blockID        = "f49bbfed00f89f20c44a56c748ef09225bc8ef70f74baba6f910af78a62f3fe0"
+	genesisBlockID = "d586ea9d7a77d75fb7d5784fa051cb074d53a0c008cc6205bd528d1bd67e96ff"
+	tipBlockID     = "fcb93a959e2b8c92ad137f3f6bfe6296eb516c8f9386e24ba46bbb52faf3370e"
+	template       = "8f3e5f6c1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5"
+	component      = "component_" + objectKey
+	peer1          = "12D3L7AUxJ5fk7wTmMEW9cZ1g8q2kUj3rXbN4sYv6pHa9dWeRtQ"
 )
 
 // rpcRequest is a JSON-RPC request as the fake node receives it.

@@ -155,7 +155,7 @@ When the check reports drift:
 1. Review the upstream change.
 2. Update the Go types and their tests.
 3. For each walletd handler reported, review walletd's method table (permissions, `Submits`), `preSubmitCodes` and the finalizing methods against it. For the validator node, review `submitOutcomeUnknown` against `submit_transaction`. For a reported dependency, review what its message names.
-4. Bump `ootle.UpstreamVersion` and `ootle.UpstreamCommit`.
+4. Bump `ootle.UpstreamVersion` and `ootle.UpstreamCommit`, and make the validator node's block fixtures again with `ootle/validatornode/testdata/gen_block_fixtures.rs` (its header says how). The client passes blocks through undecoded, so no drift check covers the block type; the fixtures are written by upstream's own serde, and their diff shows what changed.
 5. Re-record the fingerprints with `OOTLE_DRIFT_UPDATE=1 scripts/check-ootle-drift.sh <tag>`. This rewrites every `ootle/**/testdata/upstream-*fingerprints.txt`, the handler and submit-path files included; those files are never edited by hand. Never re-record just to make a failing check pass.
 
 `.github/workflows/upstream-drift.yml` runs both drift checks every Monday and on demand.

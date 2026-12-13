@@ -4,152 +4,176 @@
  "result": {
   "blocks": [
    {
-    "id": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
     "header": {
+     "id": "fcb93a959e2b8c92ad137f3f6bfe6296eb516c8f9386e24ba46bbb52faf3370e",
      "network": "esmeralda",
-     "parent": "0b1c2d3e4f5061728394a5b6c7d8e9fa0b1c2d3e4f5061728394a5b6c7d8e9fa",
-     "justify_id": "0b1c2d3e4f5061728394a5b6c7d8e9fa0b1c2d3e4f5061728394a5b6c7d8e9fa",
-     "height": 1794,
+     "parent": "f49bbfed00f89f20c44a56c748ef09225bc8ef70f74baba6f910af78a62f3fe0",
+     "justify_id": "8eb95242bf82fe6d1ba4f1276cedc34410f9df177d464790a5cf1e15d48f8b35",
+     "height": 2,
      "epoch": 10990,
      "shard_group": {
       "start": 1,
-      "end_inclusive": 64
+      "end_inclusive": 128
      },
-     "proposed_by": "10780fe1b4d31f8350e4b881dccd8f8210ce056050ac6dd8cca88ca16710b044",
+     "proposed_by": "c2a0394cab5ff3b6b51335386d8fb473cf03db714258bc17a10165783b3cf46c",
      "total_leader_fee": 0,
-     "state_merkle_root": "0000000000000000000000000000000000000000000000000000000000000000",
-     "command_merkle_root": "0000000000000000000000000000000000000000000000000000000000000000",
-     "is_dummy": false,
-     "foreign_indexes": {},
-     "signature": null,
-     "timestamp": 1764252191,
-     "base_layer_block_height": 329702,
-     "base_layer_block_hash": [
-      3,
-      10,
-      17,
-      24,
-      31,
-      38,
-      45,
-      52,
-      59,
-      66,
-      73,
-      80,
-      87,
-      94,
-      101,
-      108,
-      115,
-      122,
-      129,
-      136,
-      143,
-      150,
-      157,
-      164,
-      171,
-      178,
-      185,
-      192,
-      199,
-      206,
-      213,
-      220
-     ],
-     "extra_data": {}
+     "state_merkle_root": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
+     "command_merkle_root": "5efae43331eb5526724eb303b921f86f338f5dd9a732043710a6458ba7034ec9",
+     "signature": {
+      "public_nonce": "a09f2b95d3c2a074e232d90dfedab58133336833550b0acaacd029fc0349b901",
+      "signature": "a1503ec29fb423bdb32f3217a523512af816eb5eb1a3b6a4a65860c41996e901"
+     },
+     "timestamp": 1797141601,
+     "epoch_hash": "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0",
+     "accumulated_data": {
+      "total_exhaust_burn": 0
+     },
+     "extra_data": {},
+     "protocol_version": 1,
+     "timeout_certificate_id": null,
+     "transaction_merkle_root": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     "justify": {
-     "block_id": "0b1c2d3e4f5061728394a5b6c7d8e9fa0b1c2d3e4f5061728394a5b6c7d8e9fa",
+     "height": 1,
+     "header_hash": "6501ad49d7e40e361540a794995480b8a5852c5ee1789a77cf5bdc5a918908e2",
+     "parent_id": "d586ea9d7a77d75fb7d5784fa051cb074d53a0c008cc6205bd528d1bd67e96ff",
      "epoch": 10990,
-     "height": 1793
+     "shard_group": {
+      "start": 1,
+      "end_inclusive": 128
+     },
+     "signatures": {
+      "Schnorr": {
+       "signers": "07",
+       "signatures": [
+        {
+         "public_nonce": "400e2b690812adc287d7ed0470abf7cab9a442ba1675c3ad6a9337d509ec7e7b",
+         "signature": "392c0698fccf01881d4d009b0bd63ee666ce29be788e29d6dd72287259b9c70f"
+        },
+        {
+         "public_nonce": "dcea580e6ce36f744b8cb20f0fd328b1197c207d520674d24afe95c5553fc147",
+         "signature": "802e843d9ee1d5c0e950e90e830c04eb0e68491eb3c0638cb6bfe965fb9be006"
+        },
+        {
+         "public_nonce": "e004f38c3d3634320880c495a788df0a16671e1c6e7c13e391f11ad317cc844b",
+         "signature": "dd14cac1aef7cbe0e15f43424a1fad3b4b4dae509515739a46fbe4b12f7d060d"
+        }
+       ]
+      }
+     },
+     "decision": "Accept"
     },
     "commands": [
      {
-      "LocalOnly": {
-       "id": "8c1b7e2a5d6f4e3c9b0a1d2e3f405162738495a6b7c8d9eaf0b1c2d3e4f50617",
-       "decision": "Commit",
-       "transaction_fee": 1250,
-       "leader_fee": null
+      "EndEpoch": {
+       "next_epoch_hash": "4444444444444444444444444444444444444444444444444444444444444444"
       }
      }
     ],
-    "is_committed": true
+    "timeout_certificate": null,
+    "justify_qc_id": null,
+    "commit_qc_id": null,
+    "block_time": null,
+    "stored_at": null
    },
    {
-    "id": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
     "header": {
+     "id": "f49bbfed00f89f20c44a56c748ef09225bc8ef70f74baba6f910af78a62f3fe0",
      "network": "esmeralda",
-     "parent": "0b1c2d3e4f5061728394a5b6c7d8e9fa0b1c2d3e4f5061728394a5b6c7d8e9fa",
-     "justify_id": "0b1c2d3e4f5061728394a5b6c7d8e9fa0b1c2d3e4f5061728394a5b6c7d8e9fa",
-     "height": 1794,
+     "parent": "d586ea9d7a77d75fb7d5784fa051cb074d53a0c008cc6205bd528d1bd67e96ff",
+     "justify_id": "774de27fd2ce0df0f4cfd2c85e29d8f687b89533a65f29682b9d4f8e4fee3794",
+     "height": 1,
      "epoch": 10990,
      "shard_group": {
       "start": 1,
-      "end_inclusive": 64
+      "end_inclusive": 128
      },
-     "proposed_by": "10780fe1b4d31f8350e4b881dccd8f8210ce056050ac6dd8cca88ca16710b044",
-     "total_leader_fee": 0,
-     "state_merkle_root": "0000000000000000000000000000000000000000000000000000000000000000",
-     "command_merkle_root": "0000000000000000000000000000000000000000000000000000000000000000",
-     "is_dummy": false,
-     "foreign_indexes": {},
-     "signature": null,
-     "timestamp": 1764252191,
-     "base_layer_block_height": 329702,
-     "base_layer_block_hash": [
-      3,
-      10,
-      17,
-      24,
-      31,
-      38,
-      45,
-      52,
-      59,
-      66,
-      73,
-      80,
-      87,
-      94,
-      101,
-      108,
-      115,
-      122,
-      129,
-      136,
-      143,
-      150,
-      157,
-      164,
-      171,
-      178,
-      185,
-      192,
-      199,
-      206,
-      213,
-      220
-     ],
-     "extra_data": {}
+     "proposed_by": "5c7f0fec164142986ada18df7c0950d93827925ece06b0e6a1247b6a3a304c7c",
+     "total_leader_fee": 4050,
+     "state_merkle_root": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
+     "command_merkle_root": "677f0e6ca45e4d6695f2e0e1bffe8089b768e73db37a350d19f5982945ebe6d7",
+     "signature": {
+      "public_nonce": "1edf35f51d7ed5a83e664303b5777d93b6a23a5c69f5c2507bb8070eacd94755",
+      "signature": "033983ae4360441c6c964e3d6420c0f7778c374313a7af8e2a44364b7e623003"
+     },
+     "timestamp": 1797141600,
+     "epoch_hash": "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0",
+     "accumulated_data": {
+      "total_exhaust_burn": 0
+     },
+     "extra_data": {},
+     "protocol_version": 1,
+     "timeout_certificate_id": null,
+     "transaction_merkle_root": "3342fd611a05798d029c9bcdd79e44e84276e91d90429773022e207d37df06d2"
     },
     "justify": {
-     "block_id": "0b1c2d3e4f5061728394a5b6c7d8e9fa0b1c2d3e4f5061728394a5b6c7d8e9fa",
+     "height": 0,
+     "header_hash": "a24ab8e90961a4e762eaa31af2f585fd74c2e47ad71cd77f28bd389cc8ebe67f",
+     "parent_id": "0000000000000000000000000000000000000000000000000000000000000000",
      "epoch": 10990,
-     "height": 1793
+     "shard_group": {
+      "start": 1,
+      "end_inclusive": 128
+     },
+     "signatures": {
+      "Schnorr": {
+       "signers": "07",
+       "signatures": [
+        {
+         "public_nonce": "400e2b690812adc287d7ed0470abf7cab9a442ba1675c3ad6a9337d509ec7e7b",
+         "signature": "e54e1a50466d7d9f215aa950f506a15d79ec69203a7ae0b4447eb8281a9ac808"
+        },
+        {
+         "public_nonce": "dcea580e6ce36f744b8cb20f0fd328b1197c207d520674d24afe95c5553fc147",
+         "signature": "9efb90b9c13e699e79e9c717997980ada3e4327cefbaf4739c6e9d6aa20c160f"
+        },
+        {
+         "public_nonce": "e004f38c3d3634320880c495a788df0a16671e1c6e7c13e391f11ad317cc844b",
+         "signature": "1f3bae290d7a771928ef25b21fc140dec21c60105d7c18f7949a4f3c7ebb7509"
+        }
+       ]
+      }
+     },
+     "decision": "Accept"
     },
     "commands": [
      {
       "LocalOnly": {
-       "id": "8c1b7e2a5d6f4e3c9b0a1d2e3f405162738495a6b7c8d9eaf0b1c2d3e4f50617",
+       "id": "1111111111111111111111111111111111111111111111111111111111111111",
        "decision": "Commit",
-       "transaction_fee": 1250,
-       "leader_fee": null
+       "transaction_fee": 2500,
+       "leader_fee": {
+        "fee": 2250,
+        "exhaust_burn": 250
+       }
+      }
+     },
+     {
+      "LocalPrepare": {
+       "id": "2222222222222222222222222222222222222222222222222222222222222222",
+       "decision": "Commit",
+       "evidence": {
+        "evidence": []
+       },
+       "transaction_fee": 4000,
+       "leader_fee": {
+        "fee": 1800,
+        "exhaust_burn": 400
+       },
+       "fee_intent_only": false,
+       "locked_epoch": {
+        "epoch": 10990,
+        "hash": "3333333333333333333333333333333333333333333333333333333333333333",
+        "exhaust_burn_rate": 1000
+       }
       }
      }
     ],
-    "is_committed": true
+    "timeout_certificate": null,
+    "justify_qc_id": "8eb95242bf82fe6d1ba4f1276cedc34410f9df177d464790a5cf1e15d48f8b35",
+    "commit_qc_id": null,
+    "block_time": null,
+    "stored_at": null
    }
   ]
  }
