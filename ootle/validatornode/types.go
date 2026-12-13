@@ -19,13 +19,18 @@ type GetIdentityResponse struct {
 	// PeerID is the node's libp2p peer id (base58).
 	PeerID    string    `json:"peer_id"`
 	PublicKey PublicKey `json:"public_key"`
-	// PublicAddresses are the multiaddrs the node listens on, which may be
-	// unspecified addresses such as /ip4/0.0.0.0/tcp/18000.
-	PublicAddresses    []string  `json:"public_addresses"`
-	SupportedProtocols []string  `json:"supported_protocols"`
-	ProtocolVersion    string    `json:"protocol_version"`
-	UserAgent          string    `json:"user_agent"`
-	FeeClaimPublicKey  PublicKey `json:"fee_claim_public_key"`
+	// PublicAddresses are the multiaddrs the node's swarm listens on.
+	// Despite the name, they are not necessarily reachable from elsewhere.
+	PublicAddresses []string `json:"public_addresses"`
+	// SupportedProtocols are the stream protocols the node serves, such as
+	// its RPC service, "/tari/validator/1.0.0".
+	SupportedProtocols []string `json:"supported_protocols"`
+	// ProtocolVersion is the protocol version of the node's swarm,
+	// "/tari/<network>/<version>": see Network.
+	ProtocolVersion string `json:"protocol_version"`
+	// UserAgent is the node's agent version, such as "/tari/validator/0.57.0".
+	UserAgent         string    `json:"user_agent"`
+	FeeClaimPublicKey PublicKey `json:"fee_claim_public_key"`
 }
 
 // GetMempoolStatsResponse is the result of get_mempool_stats.

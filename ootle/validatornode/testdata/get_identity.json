@@ -5,16 +5,14 @@
   "peer_id": "12D3L7AUxJ5fk7wTmMEW9cZ1g8q2kUj3rXbN4sYv6pHa9dWeRtQ",
   "public_key": "10780fe1b4d31f8350e4b881dccd8f8210ce056050ac6dd8cca88ca16710b044",
   "public_addresses": [
-   "/ip4/0.0.0.0/tcp/18000",
-   "/ip6/::/tcp/18000"
+   "/ip4/127.0.0.1/tcp/18000",
+   "/ip4/127.0.0.1/udp/18000/quic-v1"
   ],
   "supported_protocols": [
-   "/ipfs/id/1.0.0",
-   "/ipfs/ping/1.0.0",
-   "/tari/messaging/0.1.0"
+   "/tari/validator/1.0.0"
   ],
-  "protocol_version": "/tari/esmeralda/0.57.0",
-  "user_agent": "tari/validator_node/0.57.0",
+  "protocol_version": "/tari/esmeralda/0.0.1",
+  "user_agent": "/tari/validator/0.57.0",
   "fee_claim_public_key": "3c6eebdcb2939ebad646a9d464874005aa979f1e575b72cd2a690289f10e5e50"
  }
 }

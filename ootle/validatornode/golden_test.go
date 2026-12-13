@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle"
 )
 
 // The golden fixtures in testdata/<name>.json are whole JSON-RPC answers as
@@ -89,8 +91,11 @@ func goldenCases(t *testing.T) []goldenCase {
 				if r.PublicKey != key1 || r.FeeClaimPublicKey.String() != feeKey || r.PeerID != peer1 {
 					t.Errorf("identity = %+v", r)
 				}
-				if len(r.PublicAddresses) != 2 || len(r.SupportedProtocols) != 3 {
+				if len(r.PublicAddresses) != 2 || len(r.SupportedProtocols) != 1 {
 					t.Errorf("addresses %v, protocols %v", r.PublicAddresses, r.SupportedProtocols)
+				}
+				if n, err := r.Network(); err != nil || n != ootle.Esmeralda {
+					t.Errorf("network = %v, %v", n, err)
 				}
 			}),
 		},

@@ -20,6 +20,8 @@ import (
 const (
 	upstreamServer   = "applications/tari_validator_node/src/json_rpc/server.rs"
 	upstreamHandlers = "applications/tari_validator_node/src/json_rpc/handlers.rs"
+	upstreamBoot     = "applications/tari_validator_node/src/bootstrap.rs"
+	upstreamProtoVer = "networking/swarm/src/protocol_version.rs"
 	upstreamErrors   = "applications/tari_validator_node/src/json_rpc/jrpc_errors.rs"
 	upstreamMempool  = "applications/tari_validator_node/src/p2p/services/mempool/service.rs"
 	upstreamMempErr  = "applications/tari_validator_node/src/p2p/services/mempool/error.rs"
@@ -60,7 +62,23 @@ var upstreamDeps = []drift.Dep{
 	// runs.
 	{Ref: drift.Ref{Path: "Cargo.lock", Name: "crate:axum-jrpc"}, Review: transportReview},
 	{Ref: drift.Ref{Path: "Cargo.lock", Name: "crate:axum"}, Review: transportReview},
+	// get_identity's protocol_version, from which GetIdentityResponse.Network
+	// reads the network: the swarm protocol version the node is started with
+	// (format!("/tari/{}/0.0.1", config.network); the selection also holds
+	// the other format! that names the network), the handler that answers
+	// with it, and how upstream writes, parses and compares one.
+	{Ref: drift.Ref{Path: upstreamBoot, Name: "call:format:network"}, Review: identityReview},
+	{Ref: drift.Ref{Path: upstreamHandlers, Name: "fn:get_identity"}, Review: identityReview},
+	{Ref: drift.Ref{Path: upstreamProtoVer, Name: "impl:Display:ProtocolVersion"}, Review: identityReview},
+	{Ref: drift.Ref{Path: upstreamProtoVer, Name: "fn:parse_protocol_str"}, Review: identityReview},
+	{Ref: drift.Ref{Path: upstreamProtoVer, Name: "impl:FromStr:Version"}, Review: identityReview},
+	{Ref: drift.Ref{Path: upstreamProtoVer, Name: "fn:is_same_network"}, Review: identityReview},
 }
+
+// identityReview is what a change to the protocol version code asks the
+// reviewer to check.
+const identityReview = "GetIdentityResponse.Network in identity.go, which reads the network from " +
+	"protocol_version as the node writes and parses it, and says the node's swarm drops peers of another network"
 
 // submitReview is what a change to submit_transaction asks the reviewer to
 // check.

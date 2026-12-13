@@ -3,6 +3,8 @@
 Cargo.lock#crate:axum 243bca721de90996
 Cargo.lock#crate:axum-jrpc 663346e474aceb65
 Cargo.lock#crate:time 30db717c49c67ca7
+applications/tari_validator_node/src/bootstrap.rs#call:format:network 666b55c557a052f6
+applications/tari_validator_node/src/json_rpc/handlers.rs#fn:get_identity 5f81d3b3a93542ad
 applications/tari_validator_node/src/json_rpc/handlers.rs#fn:submit_transaction 9c1eaa19228dda9a
 clients/base_node_client/src/types.rs#BaseLayerValidatorNode 404a42b56846245b
 clients/validator_node_client/src/types.rs#AddPeerRequest 5bae427eb877123a
@@ -77,3 +79,7 @@ crates/template_lib_types/src/hash.rs#Hash32 da6c9eeeb61ffeb6
 crates/template_lib_types/src/hex.rs#file:* 72e5a11dae0f92ac
 crates/template_lib_types/src/serde_helpers.rs#mod:fixed_hex d28883fe399a1950
 crates/transaction/src/transaction_id.rs#TransactionId 9cb4af818a70dde6
+networking/swarm/src/protocol_version.rs#fn:is_same_network 21dd57dd1340c452
+networking/swarm/src/protocol_version.rs#fn:parse_protocol_str a8b83de92f90a61f
+networking/swarm/src/protocol_version.rs#impl:Display:ProtocolVersion 5c7952e19dc85b0f
+networking/swarm/src/protocol_version.rs#impl:FromStr:Version 31178b67185c79b5

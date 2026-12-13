@@ -16,7 +16,7 @@
      "secs": 0,
      "nanos": 15000000
     },
-    "user_agent": "tari/validator_node/0.57.0"
+    "user_agent": "/tari/validator/0.57.0"
    },
    {
     "connection_id": "9",
