@@ -131,7 +131,8 @@
 //     "walletd: <method>: daemon error <code>: <message>" (hand-written
 //     clients often wrote "wallet daemon error <code>"), and a response that
 //     is not JSON-RPC reads "walletd: <method>: HTTP <status>, response is
-//     not JSON-RPC". The daemon's message is kept as sent. Documentation or
+//     not JSON-RPC". The daemon's message is kept as sent, except that the
+//     call's credentials are redacted (see jsonrpc.Error). Documentation or
 //     alerts that quote the old texts must be updated, and code must not
 //     match them.
 package walletd
