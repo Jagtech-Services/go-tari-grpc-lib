@@ -1,0 +1,19 @@
+package ootle
+
+import "errors"
+
+// ErrAmbiguousSubmit is wrapped into the error of every call of the walletd,
+// indexer and validatornode clients that may have submitted a transaction
+// although it failed: the request may have reached the daemon, or the daemon
+// answered with an error raised after it submitted, or its answer could not be
+// read. The transaction may still finalize. Each client also wraps its own
+// sentinel (walletd.ErrAmbiguousSubmit, indexer.ErrAmbiguousSubmit,
+// validatornode.ErrAmbiguousSubmit), whose documentation says how to settle
+// the outcome against that daemon; test for this one to cover all three.
+//
+// Never build a replacement transaction (new inputs, a new nonce) until the
+// first one is known to have failed: both could finalize and pay twice.
+var ErrAmbiguousSubmit = errors.New("ootle: the transaction may have been submitted; look it up before replacing it")
+
+// IsAmbiguousSubmit reports whether err wraps ErrAmbiguousSubmit.
+func IsAmbiguousSubmit(err error) bool { return errors.Is(err, ErrAmbiguousSubmit) }
