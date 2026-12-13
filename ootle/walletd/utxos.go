@@ -26,7 +26,10 @@ const (
 	OutputUnspent OutputStatus = "Unspent"
 	// OutputSpent: spent. This does not show that this wallet spent it:
 	// upstream also marks Spent an output it held as Invalid once whoever
-	// holds its key spends it (see UTXO.CreditProblem).
+	// holds its key spends it, and any output it holds, Invalid ones
+	// included, when a freeze or unfreeze re-versions it. With walletd's
+	// indexer_trust "verify", such a re-versioned output is held Unspent
+	// again, without being validated again (see UTXO.CreditProblem).
 	OutputSpent OutputStatus = "Spent"
 	// OutputLockedForSpend: an input of a pending transaction of this
 	// wallet; Spent once that is accepted.
@@ -42,7 +45,10 @@ const (
 	// a condition tree seen by a view-only account
 	// (crates/wallet/sdk/src/apis/stealth_outputs.rs, validate_utxo). Its
 	// value and memo are still shown, decrypted, and someone else may be
-	// able to spend it. Never credit it.
+	// able to spend it. Never credit it. With walletd's indexer_trust
+	// "verify", a freeze or unfreeze turns it Spent and then Unspent
+	// without validating it again, so it can later be listed Unspent (see
+	// UTXO.CreditProblem).
 	OutputInvalid OutputStatus = "Invalid"
 	// OutputBurnt: the resource's issuer burnt the output; its value is
 	// destroyed.
@@ -211,8 +217,20 @@ func (u UTXO) DestinationTag() []byte {
 // destination tag. Count an output when you first see it Unspent (or
 // LockedForSpend) with no problem; one first seen Spent or Invalid needs
 // manual review. An output counted that way stays counted when it later turns
-// Spent (only the account's key could spend it): do not call CreditProblem
-// again to take the count back.
+// Spent: do not call CreditProblem again to take the count back.
+//
+// With walletd's indexer_trust "verify" (the default is "trust"), an Unspent
+// Key output can still carry the payer's key when the payer can freeze or
+// unfreeze it: the resource's Freeze rule admits them, or they own the
+// resource. A freeze or unfreeze re-versions the UTXO; the wallet marks the
+// output it holds Spent, an Invalid one included, and holds it Unspent again
+// once the indexer proves the new version, without validating it again
+// (tari-ootle crates/wallet/sdk_services/src/utxo_scanner/utxo_recovery.rs,
+// settle_held_spent and store_found_utxo). Neither the list nor a record of
+// the outputs once seen Invalid or Spent catches this: both states may last
+// less than one poll. With "verify", accept payments only in a resource that
+// no payer can freeze (its owner and Freeze rule admit only a party you
+// trust; native XTR's Freeze rule is DenyAll), or review them by hand.
 //
 // IsOnChain is the caller's business: an output not yet on chain (for example
 // LockedUnconfirmed, an output of the wallet's own pending transaction) may

@@ -200,9 +200,11 @@ func IsAmbiguousSubmit(err error) bool { return errors.Is(err, ErrAmbiguousSubmi
 // of params that do not deserialize are raised before dispatch for every
 // method; every handler listed also raises CodeInvalidParams itself only
 // before submitting, so it is listed for each. TestUpstreamDrift fingerprints
-// every handler and the helpers these claims rest on
-// (testdata/upstream-handler-fingerprints.txt), so any change to them fails
-// the drift check until this table has been reviewed again.
+// every dispatched handler and the helpers listed in its reviewedHelpers
+// (testdata/upstream-handler-fingerprints.txt), so a change to any of them
+// fails the drift check until this table has been reviewed again. Code these
+// claims rest on that is in neither is not covered: keep reviewedHelpers
+// complete.
 //
 // Codes never listed, so always ambiguous for these methods:
 // CodeInternalError (-32603, raised when serializing a successful result

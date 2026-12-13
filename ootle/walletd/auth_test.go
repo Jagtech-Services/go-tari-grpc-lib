@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -465,6 +466,37 @@ func TestAnonymousAuthAccepted(t *testing.T) {
 			t.Fatalf("AnonymousAuthAccepted = %v, %v", got, err)
 		}
 	})
+
+	// A JSON-RPC error object that came with a status other than 200 was
+	// written by a proxy (the daemon answers every JSON-RPC call with 200),
+	// so its code does not say the daemon refused the credentials: the
+	// probe's answer is unknown, as for every other classifier.
+	for _, tc := range []struct{ status, code int }{
+		{http.StatusBadGateway, CodeGeneralError},
+		{http.StatusServiceUnavailable, CodeGeneralError},
+		{http.StatusGatewayTimeout, CodeUnauthorized},
+		{http.StatusUnauthorized, CodeUnauthorized},
+		{http.StatusInternalServerError, CodeGeneralError},
+	} {
+		t.Run(fmt.Sprintf("relayed HTTP %d code %d", tc.status, tc.code), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"error":{"code":%d,"message":"upstream said no"}}`, tc.code)
+			}))
+			defer srv.Close()
+			c, _ := New(srv.URL)
+			got, err := c.AnonymousAuthAccepted(ctx)
+			var re *jsonrpc.Error
+			if got || err == nil || !errors.As(err, &re) || !re.Relayed() || re.Code != tc.code {
+				t.Fatalf("AnonymousAuthAccepted = %v, %v", got, err)
+			}
+			if !strings.HasPrefix(err.Error(), "walletd: ") || strings.HasPrefix(err.Error(), "walletd: walletd: ") {
+				t.Errorf("err = %q", err)
+			}
+		})
+	}
 }
 
 func TestAuthMethod(t *testing.T) {

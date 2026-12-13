@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"unicode/utf8"
-
-	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle/jsonrpc"
 )
 
 func init() {
@@ -114,30 +112,32 @@ func (c *Client) RequestToken(ctx context.Context, perms ...Permission) (string,
 //
 //   - true, nil: the daemon issued a token. Anyone who can reach it can get
 //     any permission, Admin included, and spend its funds.
-//   - false, nil: the daemon refused the credentials: JSON-RPC code 500 (how
-//     a daemon with WebAuthn authentication answers credentials "None", "No
-//     webauthn finish login request present in request!") or 401.
+//   - false, nil: the daemon's own answer (HTTP 200) refused the
+//     credentials: JSON-RPC code 500 (how a daemon with WebAuthn
+//     authentication answers credentials "None", "No webauthn finish login
+//     request present in request!") or 401.
 //   - false, err: unknown. The daemon could not be asked (transport failure,
-//     an answer that is not JSON-RPC, an oversize answer), or it answered
-//     with a JSON-RPC error that does not say it refused the credentials:
-//     for example -32601 (no such method), -32602 (the request does not
-//     deserialize, as after a newer daemon renames a permission) or -32600.
-//     A daemon with authentication off whose wire format has drifted answers
-//     those, so they must not be read as "authentication is on".
+//     an answer that is not JSON-RPC, an oversize answer), a JSON-RPC error
+//     came with a status other than 200 (a proxy's, jsonrpc.Error.Relayed,
+//     whatever its code: the daemon answers every JSON-RPC call with 200),
+//     or the daemon answered with a JSON-RPC error that does not say it
+//     refused the credentials: for example -32601 (no such method), -32602
+//     (the request does not deserialize, as after a newer daemon renames a
+//     permission) or -32600. A daemon with authentication off whose wire
+//     format has drifted answers those, so they must not be read as
+//     "authentication is on".
 //
 // The token is discarded. Like RequestToken, a successful probe opens a
 // refresh session on the daemon.
 func (c *Client) AnonymousAuthAccepted(ctx context.Context) (bool, error) {
 	_, err := c.requestToken(ctx, []Permission{PermStealthUtxos(CrudRead, nil), PermAccounts(CrudRead, nil)})
-	var refused *jsonrpc.Error
-	switch {
-	case err == nil:
+	if err == nil {
 		return true, nil
-	case errors.As(err, &refused) && (refused.Code == CodeGeneralError || refused.Code == CodeUnauthorized):
-		return false, nil
-	default:
-		return false, fmt.Errorf("walletd: %w", trimPrefix(err))
 	}
+	if code, ok := rpcCode(err); ok && (code == CodeGeneralError || code == CodeUnauthorized) {
+		return false, nil
+	}
+	return false, fmt.Errorf("walletd: %w", trimPrefix(err))
 }
 
 // AuthCreateAPIKeyRequest is the params of auth.create_api_key.

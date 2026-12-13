@@ -98,15 +98,15 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		{"F3", "Client.SubmitTransaction", []string{"ErrAmbiguousSubmit"}},
 		{"F3", "package", []string{"do not take its absence from the", "see\n//     ErrAmbiguousSubmit"}},
 		// An expired InvalidTransaction is not proof of refusal.
-		{"F6", "OutcomeInvalidTransaction", []string{`"Expired:"`, "stopped tracking", "does not prove", "nor that no fee was charged", "check the account's balance"}},
+		{"F6", "OutcomeInvalidTransaction", []string{`"Expired:"`, "stopped tracking", "does not prove", "nor that no fee was charged"}},
 		{"F6", "StatusInvalidTransaction", []string{`"Expired:"`, "not the network's"}},
 		{"F6", "package", []string{"Outcome.Expired", "not proof that the network refused it"}},
 		// No InvalidTransaction proves a refusal: the indexer's rejection
 		// it comes from is not final.
 		{"DOC-2", "OutcomeInvalidTransaction", []string{"Whatever the reason", "indexer.TransactionRejected", "a member tried earlier may have admitted the transaction", "spend the same inputs", "can pay twice"}},
 		{"DOC-2", "StatusInvalidTransaction", []string{"not proof that the transaction cannot commit"}},
-		{"DOC-2", "TransactionStatus.IsFinal", []string{"final only in the wallet's record, not a settled network outcome"}},
-		{"DOC-2", "Outcome.IsFinal", []string{"final only in that sense, not a settled network outcome"}},
+		{"DOC-2", "TransactionStatus.IsFinal", []string{"Rejected and InvalidTransaction are final only in the wallet's record, not settled network outcomes", "see OutcomeRejected and OutcomeInvalidTransaction"}},
+		{"DOC-2", "Outcome.IsFinal", []string{"OutcomeRejected and OutcomeInvalidTransaction are final only in that sense, not settled network outcomes"}},
 		{"DOC-2", "package", []string{"An InvalidTransaction, whatever its reason, is the wallet giving up", "which is not final"}},
 		// An InvalidTransaction read without its reason is undecided.
 		{"PAY-2", "Outcome.InvalidReason", []string{"Expired reads false even for an expired transaction"}},
@@ -114,9 +114,40 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		{"PAY-2", "TransactionWaitResultResponse.Outcome", []string{"Expired is false even for an expired transaction"}},
 		{"PAY-2", "TransactionGetResultResponse.Outcome", []string{"Expired is false even for an expired transaction"}},
 		{"PAY-2", "Client.WaitTransactionOutcome", []string{"If the follow-up of an InvalidTransaction fails, the call fails"}},
+		// Only an indexer's Finalized Commit or max_epoch passing settles an
+		// InvalidTransaction; the balance and the outputs' status cannot
+		// show that it will not commit.
+		{"R2-DOC-2", "OutcomeInvalidTransaction", []string{"Only two answers settle it", "an indexer's Finalized Commit", "checked with a validator node, not the indexer", "can show that it committed, never that it will not", "they read Unspent until it commits", "Until it is settled, make the replacement spend the same inputs"}},
+		{"R2-DOC-2", "package", []string{"Only an indexer's Finalized Commit", "checked with a validator node", "never that it will not", "must spend the same inputs"}},
+		// A relayed JSON-RPC error does not show that the daemon refused the
+		// probe's credentials.
+		{"R2-AUTH-RELAYED", "Client.AnonymousAuthAccepted", []string{"the daemon's own answer (HTTP 200) refused the credentials", "jsonrpc.Error.Relayed", "whatever its code"}},
 		// A Key output may carry the payer's key; Spent proves nothing.
 		{"PAY-1", "OutputInvalid", []string{"spend key is not the account's", "the Key may be the payer's own", "value and memo are still shown", "Never credit it"}},
-		{"PAY-1", "UTXO.CreditProblem", []string{"SpendAuthKey alone does not show whose key it is", "so Invalid is refused"}},
+		{"PAY-1", "UTXO.CreditProblem", []string{"SpendAuthKey alone does not show whose key it is", "so Invalid is refused", "the wallet holds it as the account's own"}},
+		{"PAY-1", "UTXO.Auth", []string{"the payer chooses that key", "OutputInvalid"}},
+		{"PAY-1", "OutputStatus", []string{"UTXO.CreditProblem refuses it"}},
+		// With indexer_trust "verify", a freeze or unfreeze re-adopts an
+		// Invalid output as Unspent without validating it again.
+		{"R2-PAY-READOPT", "UTXO.CreditProblem", []string{`indexer_trust "verify"`, "the payer can freeze or unfreeze it", "without validating it again", "settle_held_spent and store_found_utxo", "both states may last less than one poll", "no payer can freeze", "review them by hand"}},
+		{"R2-PAY-READOPT", "OutputSpent", []string{"when a freeze or unfreeze re-versions it", "held Unspent again", "without being validated again"}},
+		{"R2-PAY-READOPT", "OutputInvalid", []string{"turns it Spent and then Unspent", "without validating it again"}},
+		{"R2-PAY-READOPT", "package", []string{"lists an Invalid output Unspent again", "accept only resources no payer can freeze"}},
+		// Consensus sequences an aborted transaction again until max_epoch,
+		// and a shard group that prepared it can still finalize it as COMMIT
+		// up to two epochs later: nothing is settled before the network's
+		// epoch is more than 3 past max_epoch (upstream's
+		// TRANSACTION_EXPIRY_GRACE_EPOCHS).
+		{"R2-DOC-4", "OutcomeRejected", []string{"more than 3 epochs past the transaction's max_epoch", "TRANSACTION_EXPIRY_GRACE_EPOCHS", "sequences an aborted transaction again", "finalize it as COMMIT up to two epochs later", "a replacement must spend the same inputs"}},
+		{"R2-NODES-2", "OutcomeInvalidTransaction", []string{"more than 3 epochs past its max_epoch"}},
+		{"R2-NODES-2", "StatusRejected", []string{"Final in the wallet's record only", "more than 3 past its max_epoch", "see OutcomeRejected"}},
+		{"R2-NODES-2", "package", []string{"more than 3 epochs past the\n// transaction's max_epoch", "the same holds for Rejected"}},
+		// The streamed lists cap each entry, and relayed codes are not the
+		// daemon's.
+		{"R2-DOC-4", "WithMaxResponseBytes", []string{"but each entry is"}},
+		{"R2-DOC-4", "Client.ListStealthUTXOs", []string{"but each output is"}},
+		{"R2-DOC-4", "Client.ListTransactions", []string{"but each record is"}},
+		{"R2-DOC-4", "package", []string{"Each entry of those lists is still held to the limit", "comes with another status was written by a proxy", "jsonrpc.ErrorCode also reports a proxy's code"}},
 		{"PAY-3", "OutputSpent", []string{"does not show that this wallet spent it"}},
 		{"PAY-3", "UTXO.CreditProblem", []string{"Spent is refused too", "one first seen Spent or Invalid needs manual review", "do not call CreditProblem again to take the count back"}},
 		{"PAY-1", "package", []string{"Invalid, as an output whose spend key the payer chose is", "first seen Unspent with no problem"}},
@@ -162,6 +193,39 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		for _, phrase := range tc.phrases {
 			if !strings.Contains(flatDoc(text), flatDoc(phrase)) {
 				t.Errorf("%s: the doc of %s no longer says %q", tc.finding, tc.decl, phrase)
+			}
+		}
+	}
+
+	// Claims review findings removed because they are false must not come
+	// back, next to the corrected wording or anywhere else.
+	src, err := os.ReadFile("doc.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs["package"] = string(src)
+	for _, tc := range []struct{ finding, decl, phrase string }{
+		// Whoever holds an output's Key may be the payer.
+		{"PAY-1", "", "only the receiving account's key can spend it"},
+		{"PAY-1", "", "leaves it to the receiving account alone"},
+		{"R2-PAY-READOPT", "", "only the account's key could spend it"},
+		// The balance and the outputs' status do not settle an
+		// InvalidTransaction.
+		{"R2-DOC-2", "", "Settle it by the balance"},
+		{"R2-DOC-2", "OutcomeInvalidTransaction", "check the account's balance"},
+		{"R2-DOC-2", "OutcomeInvalidTransaction", "until it reports a final result"},
+		// max_epoch passing does not settle an aborted or unanswered
+		// transaction: a COMMIT can finalize up to two epochs past it.
+		{"R2-NODES-2", "", "max_epoch has passed"},
+		{"R2-NODES-2", "", "max_epoch passing"},
+		{"R2-NODES-2", "", "(up to its max_epoch) having passed"},
+	} {
+		for decl, text := range docs {
+			if tc.decl != "" && decl != tc.decl {
+				continue
+			}
+			if strings.Contains(flatDoc(text), flatDoc(tc.phrase)) {
+				t.Errorf("%s: the doc of %s says %q again", tc.finding, decl, tc.phrase)
 			}
 		}
 	}

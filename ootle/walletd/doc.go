@@ -20,9 +20,12 @@
 // reason, is the wallet giving up on the transaction, not proof that the
 // network refused it or charged no fee: the wallet derives it from its
 // indexer's refusal, which is not final, or stops tracking the transaction
-// (a reason starting "Expired:", Outcome.Expired). Settle it by the balance,
-// the outputs' status, an indexer's final result or the transaction's
-// max_epoch passing before sending the payment again (see
+// (a reason starting "Expired:", Outcome.Expired). Only an indexer's
+// Finalized Commit, or the network's epoch being more than 3 epochs past the
+// transaction's max_epoch without it committing (checked with a validator
+// node), settles it, and the same holds for Rejected; the balance and the
+// outputs' status can show that it committed, never that it will not. Until
+// it is settled, a payment sent again must spend the same inputs (see
 // OutcomeInvalidTransaction). A wait that timed out is always Pending, never
 // final; a status and result that contradict each other are an error
 // (ErrInconsistentResult), never a guess. The fee a transaction paid is the
@@ -101,8 +104,11 @@
 //     chose is; Spent, which the list cannot show this wallet did; a status
 //     this package does not know; spendable by a condition the payer
 //     controls; frozen; or in another resource). Count an output when it is
-//     first seen Unspent with no problem. Memos, sender addresses, spend
-//     keys and destination tags are chosen by the payer and prove nothing.
+//     first seen Unspent with no problem. With walletd's indexer_trust
+//     "verify", a freeze or unfreeze lists an Invalid output Unspent again
+//     without validating it, so accept only resources no payer can freeze
+//     (see UTXO.CreditProblem). Memos, sender addresses, spend keys and
+//     destination tags are chosen by the payer and prove nothing.
 //
 // # Migrating from a hand-written client
 //
@@ -142,9 +148,11 @@
 //     the Is functions (jsonrpc.ErrorCode also reports a proxy's code).
 //   - Error texts: a daemon's JSON-RPC error reads
 //     "walletd: <method>: daemon error <code>: <message>" (hand-written
-//     clients often wrote "wallet daemon error <code>"), and a response that
-//     is not JSON-RPC reads "walletd: <method>: HTTP <status>, response is
-//     not JSON-RPC". The daemon's message is kept as sent, except that the
+//     clients often wrote "wallet daemon error <code>"), a response that is
+//     not JSON-RPC reads "walletd: <method>: HTTP <status>, response is not
+//     JSON-RPC", and a JSON-RPC result with a non-2xx status reads
+//     "walletd: <method>: HTTP <status>, JSON-RPC result with a non-2xx
+//     status (not trusted)". The daemon's message is kept as sent, except that the
 //     call's credentials are redacted (see jsonrpc.Error). Documentation or
 //     alerts that quote the old texts must be updated, and code must not
 //     match them.

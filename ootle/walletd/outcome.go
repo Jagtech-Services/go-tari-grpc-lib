@@ -24,7 +24,9 @@ const (
 	// StatusAccepted: committed in full.
 	StatusAccepted TransactionStatus = "Accepted"
 	// StatusRejected: consensus aborted it; nothing it does was committed
-	// (but see Outcome for its fee).
+	// (but see Outcome for its fee). Final in the wallet's record only: the
+	// transaction may still commit until the network's epoch is more than 3
+	// past its max_epoch (see OutcomeRejected).
 	StatusRejected TransactionStatus = "Rejected"
 	// StatusInvalidTransaction: the wallet gave up on the transaction
 	// before it had a result: its indexer refused or rejected it, or it
@@ -42,9 +44,9 @@ const (
 // wallet never changes: Accepted, OnlyFeeAccepted, Rejected or
 // InvalidTransaction. New and Pending may still change; DryRun is not an
 // outcome (the transaction was never submitted); an unknown status is not
-// final. InvalidTransaction is final only in the wallet's record, not a
-// settled network outcome: the transaction may still commit (see
-// OutcomeInvalidTransaction).
+// final. Rejected and InvalidTransaction are final only in the wallet's
+// record, not settled network outcomes: the transaction may still commit
+// (see OutcomeRejected and OutcomeInvalidTransaction).
 func (s TransactionStatus) IsFinal() bool {
 	switch s {
 	case StatusAccepted, StatusOnlyFeeAccepted, StatusRejected, StatusInvalidTransaction:
@@ -75,9 +77,12 @@ const (
 	OutcomeOnlyFeeAccepted OutcomeKind = "OnlyFeeAccepted"
 	// OutcomeRejected: consensus aborted the transaction and nothing was
 	// committed. The wallet's record of it is final, but the network's is
-	// not before the transaction's max_epoch has passed: consensus sequences
-	// an aborted transaction again when anyone resubmits it, and it may then
-	// commit. Until then, a replacement must spend the same inputs.
+	// not until the network's epoch is more than 3 epochs past the
+	// transaction's max_epoch (upstream's TRANSACTION_EXPIRY_GRACE_EPOCHS):
+	// up to its max_epoch consensus sequences an aborted transaction again
+	// when anyone resubmits it, and a shard group that prepared it by then
+	// can still finalize it as COMMIT up to two epochs later. Until then, a
+	// replacement must spend the same inputs.
 	OutcomeRejected OutcomeKind = "Rejected"
 	// OutcomeInvalidTransaction: the wallet gave up on the transaction
 	// before it had a result (Outcome.InvalidReason says why), and released
@@ -97,14 +102,18 @@ const (
 	// more than 3 epochs past its max_epoch, by the epoch the wallet
 	// believes current; the indexer may have been behind or out of reach.
 	//
-	// Before sending the payment again, settle it: check the account's
-	// balance and the status of the outputs the transaction spent, look the
-	// transaction up on an indexer you trust until it reports a final
-	// result, or wait until the epochs it could be valid for (up to its
-	// max_epoch) have passed. Otherwise make the replacement spend the same
-	// inputs, so that at most one of the two can commit (for
-	// StealthTransfer, see ErrAmbiguousSubmit). A fresh payment built on
-	// an InvalidTransaction can pay twice.
+	// Before sending the payment again, settle it. Only two answers settle
+	// it: an indexer's Finalized Commit (it committed; its execution result
+	// says whether in full or only the fee), or the network's epoch being
+	// more than 3 epochs past its max_epoch (a COMMIT can finalize up to two
+	// epochs past it) without it committing, checked with a validator node,
+	// not the indexer (which may answer a cached Abort). The account's balance and the status of the outputs the
+	// transaction spent can show that it committed, never that it will not:
+	// the wallet released its inputs, so they read Unspent until it commits.
+	// Until it is settled, make the replacement spend the same inputs, so
+	// that at most one of the two can commit (for StealthTransfer, see
+	// ErrAmbiguousSubmit). A fresh payment built on an InvalidTransaction
+	// can pay twice.
 	OutcomeInvalidTransaction OutcomeKind = "InvalidTransaction"
 )
 
@@ -162,10 +171,10 @@ func (o Outcome) Expired() bool {
 const expiredReasonPrefix = "Expired:"
 
 // IsFinal reports whether o is final in the wallet's record (anything but
-// OutcomePending): waiting again will not change it. An
-// OutcomeInvalidTransaction is final only in that sense, not a settled
-// network outcome: the transaction may still commit (see
-// OutcomeInvalidTransaction).
+// OutcomePending): waiting again will not change it. OutcomeRejected and
+// OutcomeInvalidTransaction are final only in that sense, not settled
+// network outcomes: the transaction may still commit (see OutcomeRejected
+// and OutcomeInvalidTransaction).
 func (o Outcome) IsFinal() bool { return o.Kind != OutcomePending && o.Kind != "" }
 
 // FailureReason returns why the transaction (or its main instructions) failed,
