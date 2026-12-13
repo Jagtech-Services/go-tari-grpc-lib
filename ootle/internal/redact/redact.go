@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // Replacement is what Scrub puts in place of a secret.
@@ -109,6 +110,45 @@ func (s *Secrets) Longest() int {
 		return 0
 	}
 	return len(s.list[0])
+}
+
+// ScrubPrefix scrubs text a server sent. It scrubs before and after clean,
+// which removes characters (control characters, say) that could split a
+// secret, so that a secret split by one is still found. clean must keep or
+// remove each rune on its own, as strings.Map does, or remove more.
+//
+// cut reports that text is only the start of what the server sent: it was
+// cut at a byte limit, or reading stopped there. The cut may split a secret,
+// and Scrub cannot recognise the start of one, which other text shortened by
+// clean and Scrub could then pull into what a caller keeps. So for a cut text
+// ScrubPrefix drops the end where such a start can lie: the last Longest
+// bytes that clean keeps. A secret that runs from before that point into the
+// dropped end is replaced whole, not cut again.
+func (s *Secrets) ScrubPrefix(text string, cut bool, clean func(string) string) string {
+	whole := s.Scrub(clean(s.Scrub(text)))
+	if !cut || s.Longest() == 0 {
+		return whole
+	}
+	// The start of a cut secret is shorter than Longest once cleaned, so it
+	// lies within the last Longest bytes clean keeps.
+	end := len(text)
+	for kept := 0; end > 0 && kept < s.Longest(); {
+		_, size := utf8.DecodeLastRuneInString(text[:end])
+		kept += len(clean(text[end-size : end]))
+		end -= size
+	}
+	short := s.Scrub(clean(s.Scrub(text[:end])))
+	// short is whole without the dropped end, except where a secret runs past
+	// end: short has the start of it and whole has it replaced. Keep what the
+	// two share, and the replacement where they part.
+	n := 0
+	for n < len(short) && n < len(whole) && short[n] == whole[n] {
+		n++
+	}
+	if strings.HasPrefix(whole[n:], Replacement) {
+		n += len(Replacement)
+	}
+	return strings.ToValidUTF8(whole[:n], "")
 }
 
 type builder struct {

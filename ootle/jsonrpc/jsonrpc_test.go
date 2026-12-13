@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -758,5 +759,304 @@ func TestEchoedCredentialsAreRedacted(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// leaks reports the first 8-byte piece of secret that text contains.
+func leaks(text, secret string) (string, bool) {
+	for i := 0; i+8 <= len(secret); i++ {
+		if strings.Contains(text, secret[i:i+8]) {
+			return secret[i : i+8], true
+		}
+	}
+	return "", false
+}
+
+// TestSecretCutAtTheLimitDoesNotLeak: an *HTTPError keeps only the start of a
+// long body, and where it stops reading may split a secret the body echoes.
+// Text before that point which cleaning or scrubbing shortens must not pull
+// the part of the secret left before it into the kept text.
+func TestSecretCutAtTheLimitDoesNotLeak(t *testing.T) {
+	const token = "tw_bearer-token-0123456789abcdefghijklmnop"
+	// Each body puts the token 20 bytes before keep, the most httpError
+	// reads, so that only its first 20 bytes are read.
+	cases := map[string]struct {
+		body    func(keep int) string
+		cutOff  bool // the connection ends right after the token's start
+		streams []bool
+	}{
+		"after control characters": {body: func(keep int) string {
+			lead := "<html>" + strings.Repeat("\n\t", 150)
+			return lead + strings.Repeat("a", keep-20-len(lead)) + token + strings.Repeat("z", 2000)
+		}, streams: []bool{false, true}},
+		"after whole echoes": {body: func(keep int) string {
+			lead := strings.Repeat("Authorization: Bearer "+token+"; ", 5)
+			return lead + strings.Repeat("a", keep-20-len(lead)) + token + strings.Repeat("z", 2000)
+		}, streams: []bool{false, true}},
+		"body ends inside the secret": {body: func(keep int) string {
+			return "<html>" + strings.Repeat("a", 100) + token[:20]
+		}, cutOff: true, streams: []bool{true}},
+	}
+	for name, tc := range cases {
+		for _, stream := range tc.streams {
+			t.Run(fmt.Sprintf("%s/stream=%v", name, stream), func(t *testing.T) {
+				var keep int
+				c := server(t, func(w http.ResponseWriter, r *http.Request) {
+					body := tc.body(keep)
+					if tc.cutOff {
+						// Promise more than is sent: the connection ends
+						// after the start of the token.
+						w.Header().Set("Content-Length", "100000")
+					}
+					w.WriteHeader(http.StatusBadGateway)
+					_, _ = io.WriteString(w, body)
+				})
+				keep = errorBodyKeep(c.secretsFor(callConfig{token: token}))
+				var err error
+				if stream {
+					var got []int
+					err = c.CallStream(context.Background(), "m", nil, listUtxos(&got), WithBearerToken(token))
+				} else {
+					err = c.Call(context.Background(), "m", nil, nil, WithBearerToken(token))
+				}
+				if err == nil {
+					t.Fatal("no error")
+				}
+				var httpErr *HTTPError
+				if !tc.cutOff && !errors.As(err, &httpErr) {
+					t.Fatalf("error %v is not an *HTTPError", err)
+				}
+				if piece, ok := leaks(err.Error(), token); ok {
+					t.Fatalf("error leaks %q of the token: %s", piece, err)
+				}
+			})
+		}
+	}
+}
+
+// TestNon2xxResultIsAnError: a JSON-RPC result in an answer whose status is
+// not 2xx is not trusted; a JSON-RPC error object still is the daemon's.
+func TestNon2xxResultIsAnError(t *testing.T) {
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusNotFound, http.StatusBadGateway} {
+		c := server(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			writeJSON(w, `{"jsonrpc":"2.0","id":1,"result":{"utxos":[{"n":1}]}}`)
+		})
+		var out map[string]any
+		err := c.Call(context.Background(), "m", nil, &out)
+		var httpErr *HTTPError
+		if !errors.As(err, &httpErr) || httpErr.StatusCode != status {
+			t.Errorf("Call, HTTP %d with a result: error %v, result %v; want an *HTTPError", status, err, out)
+		}
+		var got []int
+		err = c.CallStream(context.Background(), "m", nil, listUtxos(&got))
+		if !errors.As(err, &httpErr) || httpErr.StatusCode != status {
+			t.Errorf("CallStream, HTTP %d with a result: error %v; want an *HTTPError", status, err)
+		}
+		if len(got) != 0 {
+			t.Errorf("CallStream, HTTP %d: the result reached the StreamFunc: %v", status, got)
+		}
+	}
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		writeJSON(w, `{"jsonrpc":"2.0","id":1,"result":null,"error":{"code":401,"message":"Unauthorized"}}`)
+	})
+	var got []int
+	err := c.CallStream(context.Background(), "m", nil, listUtxos(&got))
+	if code, ok := ErrorCode(err); !ok || code != 401 {
+		t.Errorf("CallStream, HTTP 401 with an error object: %v; want *Error 401", err)
+	}
+}
+
+func TestMaxResponseBytesWithoutLimit(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, `{"jsonrpc":"2.0","id":1,"result":{"utxos":[{"n":1}]}}`)
+	}, WithMaxResponseBytes(math.MaxInt64))
+	var out map[string]any
+	if err := c.Call(context.Background(), "m", nil, &out); err != nil || out == nil {
+		t.Errorf("Call: %v, %v", out, err)
+	}
+	var got []int
+	if err := c.CallStream(context.Background(), "m", nil, listUtxos(&got)); err != nil || len(got) != 1 {
+		t.Errorf("CallStream: %v, %v", got, err)
+	}
+}
+
+// endless answers with prefix followed by up to max bytes of fill, then keeps
+// the connection open until the client goes away: a hostile daemon.
+func endless(prefix string, fill byte, max int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, prefix)
+		chunk := []byte(strings.Repeat(string(fill), 32<<10))
+		for sent := 0; sent < max; sent += len(chunk) {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+		}
+		<-r.Context().Done()
+	}
+}
+
+// TestCallStreamBoundsMemory: CallStream reads a list of any length, but a
+// hostile answer must not make it buffer one value of any size, or track
+// nesting of any depth, until the deadline.
+func TestCallStreamBoundsMemory(t *testing.T) {
+	const (
+		limit   = 64 << 10
+		timeout = 5 * time.Second
+	)
+	cases := map[string]struct {
+		h     http.HandlerFunc
+		check func(err error) bool
+	}{
+		"deep nesting in an unknown member": {endless(`{"jsonrpc":"2.0","id":1,"x":`, '[', 4<<20), func(err error) bool {
+			var httpErr *HTTPError
+			return errors.As(err, &httpErr)
+		}},
+		"deep nesting in the result": {endless(`{"jsonrpc":"2.0","id":1,"result":{"other":`, '[', 4<<20), func(err error) bool {
+			return err != nil && strings.Contains(err.Error(), "decode result")
+		}},
+		"huge string in an unknown member": {endless(`{"jsonrpc":"2.0","id":1,"x":"`, 'a', 4<<20), func(err error) bool {
+			return errors.Is(err, ErrResponseTooLarge)
+		}},
+		"huge number in an unknown member": {endless(`{"jsonrpc":"2.0","id":1,"x":1`, '1', 4<<20), func(err error) bool {
+			return errors.Is(err, ErrResponseTooLarge)
+		}},
+		"huge error message": {endless(`{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"`, 'a', 4<<20), func(err error) bool {
+			return errors.Is(err, ErrResponseTooLarge)
+		}},
+		"huge element": {endless(`{"jsonrpc":"2.0","id":1,"result":{"utxos":[{"n":1,"pad":"`, 'a', 4<<20), func(err error) bool {
+			return errors.Is(err, ErrResponseTooLarge)
+		}},
+		"endless whitespace": {endless(`{"jsonrpc":"2.0","id":1,"result":`, ' ', 4<<20), func(err error) bool {
+			return errors.Is(err, ErrResponseTooLarge)
+		}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := server(t, tc.h, WithMaxResponseBytes(limit), WithDefaultTimeout(timeout))
+			start := time.Now()
+			var got []int
+			err := c.CallStream(context.Background(), "m", nil, listUtxos(&got))
+			if errors.Is(err, context.DeadlineExceeded) || time.Since(start) > timeout/2 {
+				t.Fatalf("the call ran until the deadline: %v", err)
+			}
+			if !tc.check(err) {
+				t.Errorf("error %v", err)
+			}
+		})
+	}
+}
+
+// TestCallStreamErrorsDoNotQuoteTheResult: a result of the wrong kind is named
+// by its kind, not quoted: it may echo the call's credentials, and has no
+// length limit.
+func TestCallStreamErrorsDoNotQuoteTheResult(t *testing.T) {
+	const token = "tw_bearer-token-0123456789"
+	echo := `"Bearer ` + token + strings.Repeat(" x", 50_000) + `"`
+	cases := map[string]string{
+		"scalar result":       `{"jsonrpc":"2.0","id":1,"result":` + echo + `}`,
+		"list is a string":    `{"jsonrpc":"2.0","id":1,"result":{"utxos":` + echo + `}}`,
+		"element is a string": `{"jsonrpc":"2.0","id":1,"result":{"utxos":[` + echo + `]}}`,
+		"result is a token":   `{"jsonrpc":"2.0","id":1,"result":true}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := server(t, func(w http.ResponseWriter, r *http.Request) { writeJSON(w, body) })
+			var got []int
+			err := c.CallStream(context.Background(), "m", nil, listUtxos(&got), WithBearerToken(token))
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if piece, ok := leaks(err.Error(), token); ok {
+				t.Errorf("error leaks %q: %.200s", piece, err)
+			}
+			if len(err.Error()) > 2*maxErrorBodyBytes {
+				t.Errorf("error is %d bytes: %.200s", len(err.Error()), err)
+			}
+		})
+	}
+}
+
+// echoingResult is a result type whose decoding error quotes what it was
+// given, as some decoders do.
+type echoingResult struct{}
+
+var errEchoing = errors.New("refused")
+
+func (*echoingResult) UnmarshalJSON(b []byte) error {
+	return fmt.Errorf("%w: %s", errEchoing, b)
+}
+
+// TestDecodeErrorsAreScrubbed: a decoder's error may quote the server's
+// answer, so its text is scrubbed and bounded, while errors.Is still sees it.
+func TestDecodeErrorsAreScrubbed(t *testing.T) {
+	const token = "tw_bearer-token-0123456789"
+	body := `{"jsonrpc":"2.0","id":1,"result":{"seen":"Bearer ` + token + strings.Repeat("x", 100_000) + `","utxos":[]}}`
+	c := server(t, func(w http.ResponseWriter, r *http.Request) { writeJSON(w, body) })
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		if !errors.Is(err, errEchoing) {
+			t.Fatalf("error %v does not wrap the decoder's", err)
+		}
+		if piece, ok := leaks(err.Error(), token); ok {
+			t.Errorf("error leaks %q: %.200s", piece, err)
+		}
+		if len(err.Error()) > 2*maxErrorBodyBytes+100 {
+			t.Errorf("error is %d bytes", len(err.Error()))
+		}
+	}
+	t.Run("Call", func(t *testing.T) {
+		check(t, c.Call(context.Background(), "m", nil, &echoingResult{}, WithBearerToken(token)))
+	})
+	t.Run("CallStream", func(t *testing.T) {
+		check(t, c.CallStream(context.Background(), "m", nil, func(dec *json.Decoder, open json.Delim) error {
+			for dec.More() {
+				if _, err := jsonstream.ObjectKey(dec); err != nil {
+					return err
+				}
+				var raw json.RawMessage
+				if err := dec.Decode(&raw); err != nil {
+					return err
+				}
+				if err := json.Unmarshal(raw, &echoingResult{}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}, WithBearerToken(token)))
+	})
+}
+
+// TestErrorRecordsHTTPStatus: an error object is read whatever the status,
+// and carries that status, so a client can tell the daemon's own answer (200)
+// from one a proxy wrote or relayed (Relayed).
+func TestErrorRecordsHTTPStatus(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusUnauthorized, http.StatusBadGateway} {
+		c := server(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			writeJSON(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad"}}`)
+		})
+		for name, call := range map[string]func() error{
+			"Call": func() error { return c.Call(context.Background(), "m", nil, nil) },
+			"CallStream": func() error {
+				var got []int
+				return c.CallStream(context.Background(), "m", nil, listUtxos(&got))
+			},
+		} {
+			err := call()
+			var rpcErr *Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != -32602 || rpcErr.HTTPStatus != status {
+				t.Fatalf("%s, HTTP %d: err = %#v", name, status, err)
+			}
+			if got, want := rpcErr.Relayed(), status != http.StatusOK; got != want {
+				t.Errorf("%s, HTTP %d: Relayed() = %v, want %v", name, status, got, want)
+			}
+		}
+	}
+	if (&Error{Code: 1}).Relayed() {
+		t.Error("an Error not read from an answer must not read as relayed")
 	}
 }

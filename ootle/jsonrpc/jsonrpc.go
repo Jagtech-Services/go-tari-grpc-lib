@@ -10,17 +10,21 @@
 //   - A response is read whole only up to a limit (DefaultMaxResponseBytes);
 //     past it the call fails with ErrResponseTooLarge rather than returning a
 //     truncated document. CallStream decodes an unbounded result one value at a
-//     time for methods whose answers others can make arbitrarily long.
+//     time for methods whose answers others can make arbitrarily long; each
+//     value is still held to the limit, and nesting to jsonstream.MaxDepth.
+//   - An answer whose HTTP status is not 2xx is never a success, whatever its
+//     body says.
 //   - A call whose context has no deadline gets DefaultTimeout, so a hung
 //     daemon cannot stall a caller that passed context.Background(). A deadline
 //     the caller sets is never shortened, so long-polling methods work.
 //
-// Errors are typed: a JSON-RPC error object from the daemon is an *Error, an
-// HTTP response that is not JSON-RPC is an *HTTPError, an oversize answer wraps
-// ErrResponseTooLarge, and anything else is a transport or decoding failure. A
-// failure that provably happened before any of the request was sent wraps
-// ErrNotSent; every other failure leaves open whether the daemon acted on the
-// request.
+// Errors are typed: a JSON-RPC error object is an *Error (Error.Relayed tells
+// one the daemon sent from one a proxy wrote or relayed), an
+// HTTP response that is not a JSON-RPC answer (or not a 2xx one) is an
+// *HTTPError, an oversize answer wraps ErrResponseTooLarge, and anything else
+// is a transport or decoding failure. A failure that provably happened before
+// any of the request was sent wraps ErrNotSent; every other failure leaves
+// open whether the daemon acted on the request.
 package jsonrpc
 
 import (
@@ -30,6 +34,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -46,7 +51,8 @@ const (
 	// DefaultTimeout bounds a call whose context has no deadline.
 	DefaultTimeout = 60 * time.Second
 
-	// DefaultMaxResponseBytes is the most a Call reads of one response.
+	// DefaultMaxResponseBytes is the most a Call reads of one response, and
+	// the most CallStream holds of one value in it.
 	DefaultMaxResponseBytes = 64 << 20
 
 	// DefaultPath is the path the Ootle daemons serve JSON-RPC on. New appends
@@ -56,10 +62,15 @@ const (
 	// maxErrorBodyBytes is how much of a non-JSON-RPC response body an
 	// *HTTPError keeps.
 	maxErrorBodyBytes = 512
+
+	// maxDecodeErrorBytes bounds the text of an error decoding a result,
+	// which may quote the daemon's answer.
+	maxDecodeErrorBytes = 1024
 )
 
 // ErrResponseTooLarge is wrapped into the error of a call whose response is
-// larger than the client's limit (see WithMaxResponseBytes).
+// larger than the client's limit (see WithMaxResponseBytes), or, for
+// CallStream, holds one value larger than it.
 var ErrResponseTooLarge = errors.New("jsonrpc: response is larger than the client reads")
 
 // ErrNotSent is wrapped into the error of a call that failed before any of the
@@ -74,22 +85,36 @@ var ErrResponseTooLarge = errors.New("jsonrpc: response is larger than the clien
 // wraps ErrNotSent.
 var ErrNotSent = errors.New("request was not sent")
 
-// Error is a JSON-RPC error object returned by the daemon. Its presence means
-// the daemon received and refused (or failed) the call. The call's credentials
-// are replaced by "[redacted]" in Message and Data, as in HTTPError.Body (Data
-// becomes the JSON string "[redacted]" if replacing them would leave it
-// invalid).
+// Error is a JSON-RPC error object in an answer to a call. When it comes with
+// HTTP status 200 (HTTPStatus), as the Ootle daemons send every JSON-RPC
+// answer, it is the daemon refusing (or failing) the call. The call's
+// credentials are replaced by "[redacted]" in Message and Data, as in
+// HTTPError.Body (Data becomes the JSON string "[redacted]" if replacing them
+// would leave it invalid).
 type Error struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
 	Data    json.RawMessage `json:"data,omitempty"`
+	// HTTPStatus is the HTTP status of the answer that carried the error
+	// object (0 for an Error not read from an answer). The Ootle daemons
+	// answer every JSON-RPC call with 200, so an error object that came with
+	// any other status was written or relayed by something in between, such
+	// as a proxy, and its Code says nothing about whether the daemon acted
+	// on the call: see Relayed.
+	HTTPStatus int `json:"-"`
 }
+
+// Relayed reports whether e came with an HTTP status other than 200, so is
+// not the daemon's own answer (see HTTPStatus). Classify such an error by its
+// HTTP status, never by its Code.
+func (e *Error) Relayed() bool { return e.HTTPStatus != 0 && e.HTTPStatus != http.StatusOK }
 
 func (e *Error) Error() string {
 	return fmt.Sprintf("daemon error %d: %s", e.Code, e.Message)
 }
 
-// ErrorCode returns the code of the JSON-RPC error object err wraps, if any.
+// ErrorCode returns the code of the JSON-RPC error object err wraps, if any,
+// relayed or not (see Error.Relayed).
 func ErrorCode(err error) (code int, ok bool) {
 	var rpcErr *Error
 	if errors.As(err, &rpcErr) {
@@ -99,14 +124,17 @@ func ErrorCode(err error) (code int, ok bool) {
 }
 
 // HTTPError is returned when the daemon answers with something that is not a
-// JSON-RPC response, for example a 401 from an authenticating proxy or a 404
-// for a wrong path.
+// JSON-RPC response, for example a 401 from an authenticating proxy, a
+// proxy's 404, or the HTML page (HTTP 200) a daemon's web UI answers a wrong
+// path with, and when an answer whose status is not 2xx carries no
+// JSON-RPC error object (whatever result it carries is not trusted).
 type HTTPError struct {
 	StatusCode int
 	// Body is the start of the response body, with control characters removed
 	// and the call's credentials (its bearer token, and the endpoint's
 	// userinfo, path and query) replaced by "[redacted]": a proxy's error page
-	// may echo the request.
+	// may echo the request. Where the body was cut, its end is dropped, since
+	// a credential cut in two cannot be recognised.
 	Body string
 }
 
@@ -146,14 +174,17 @@ func WithHTTPClient(hc *http.Client) Option {
 	}
 }
 
-// WithMaxResponseBytes sets the most a Call reads of one response. n <= 0
-// restores DefaultMaxResponseBytes.
+// WithMaxResponseBytes sets the most a Call reads of one response, and the
+// most CallStream holds of one value in it (a string, a number, or what the
+// StreamFunc decodes in one go). n <= 0 restores DefaultMaxResponseBytes.
 func WithMaxResponseBytes(n int64) Option {
 	return func(c *Client) {
 		if n <= 0 {
 			n = DefaultMaxResponseBytes
 		}
-		c.maxResponseBytes = n
+		// The client reads one byte past the limit to tell a response at the
+		// limit from a longer one, which math.MaxInt64 would overflow.
+		c.maxResponseBytes = min(n, math.MaxInt64-1)
 	}
 }
 
@@ -250,10 +281,10 @@ type response struct {
 // JSON null, which the Ootle daemons accept for methods without parameters only
 // when they declare their params optional, so prefer struct{}{}.
 //
-// A nil error means the daemon returned a result. Otherwise the error wraps an
-// *Error (the daemon answered with a JSON-RPC error), an *HTTPError, or
-// ErrResponseTooLarge, or is a transport/decoding failure; the method name
-// prefixes the message.
+// A nil error means the daemon returned a result with a 2xx status. Otherwise
+// the error wraps an *Error (the daemon answered with a JSON-RPC error,
+// whatever the status), an *HTTPError, or ErrResponseTooLarge, or is a
+// transport/decoding failure; the method name prefixes the message.
 func (c *Client) Call(ctx context.Context, method string, params, result any, opts ...CallOption) error {
 	cc := newCallConfig(opts)
 	resp, cancel, err := c.post(ctx, method, params, cc)
@@ -270,17 +301,17 @@ func (c *Client) Call(ctx context.Context, method string, params, result any, op
 	}
 	var decoded response
 	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw, secrets))
+		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw, false, secrets))
 	}
 	if decoded.Error != nil {
-		return fmt.Errorf("%s: %w", method, decoded.Error.scrubbed(secrets))
+		return fmt.Errorf("%s: %w", method, decoded.Error.received(resp.StatusCode, secrets))
 	}
-	if len(decoded.Result) == 0 {
-		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw, secrets))
+	if !is2xx(resp.StatusCode) || len(decoded.Result) == 0 {
+		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw, false, secrets))
 	}
 	if result != nil {
 		if err := json.Unmarshal(decoded.Result, result); err != nil {
-			return fmt.Errorf("%s: decode result: %w", method, err)
+			return fmt.Errorf("%s: decode result: %w", method, decodeError(err, secrets))
 		}
 	}
 	return nil
@@ -297,12 +328,19 @@ type StreamFunc func(dec *json.Decoder, open json.Delim) error
 // CallStream sends method with params and decodes the response's result with
 // decodeResult as it arrives, instead of reading the whole response first. The
 // envelope's members may come in any order; an "error" member is returned as an
-// *Error, and a result that is not an object or array is refused.
+// *Error, and a result that is not an object or array is refused. The result
+// of an answer whose status is not 2xx is never passed to decodeResult: the
+// call fails as Call does.
 //
-// Unlike Call, CallStream applies no byte limit: what the caller keeps in
-// memory is decided by decodeResult, and the context bounds how long the daemon
-// may take to send the answer. Use it for results others can make arbitrarily
-// long, such as the list of every output an account has received.
+// Unlike Call, CallStream applies no limit to the response as a whole, so a
+// list in it may be of any length. What the caller keeps of it is decided by
+// decodeResult. One value is still held to the client's limit (see
+// WithMaxResponseBytes): a string, a number, or whatever decodeResult decodes
+// in one go, such as one element of the list, fails with ErrResponseTooLarge
+// past it. jsonstream.SkipValue refuses nesting deeper than
+// jsonstream.MaxDepth. The context bounds how long the daemon may take to send
+// the answer. Use CallStream for results others can make arbitrarily long,
+// such as the list of every output an account has received.
 func (c *Client) CallStream(ctx context.Context, method string, params any, decodeResult StreamFunc, opts ...CallOption) error {
 	cc := newCallConfig(opts)
 	resp, cancel, err := c.post(ctx, method, params, cc)
@@ -314,22 +352,30 @@ func (c *Client) CallStream(ctx context.Context, method string, params any, deco
 	defer func() { _ = resp.Body.Close() }()
 
 	// Keep the start of the body so a response that is not JSON-RPC can be
-	// reported as an *HTTPError, as Call does.
-	head := &prefixRecorder{limit: errorBodyKeep(secrets)}
-	dec := json.NewDecoder(io.TeeReader(resp.Body, head))
+	// reported as an *HTTPError, as Call does, and a byte more, which tells
+	// httpError the body goes on past what it keeps.
+	head := &prefixRecorder{limit: errorBodyKeep(secrets) + 1}
+	body := &valueLimiter{r: io.TeeReader(resp.Body, head), max: c.maxResponseBytes}
+	dec := json.NewDecoder(body)
+	body.dec = dec
+	// notJSONRPC reports the response as an *HTTPError. The decoder stops
+	// reading where the document went wrong (or ended), which may be inside a
+	// secret the body echoes: read the rest of what httpError keeps first, so
+	// that it finds that secret whole, or learns the body was cut.
+	notJSONRPC := func() error {
+		_, err := io.CopyN(head, resp.Body, int64(head.limit-head.buf.Len()))
+		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, head.buf.Bytes(), err != io.EOF, secrets))
+	}
 	// fail classifies a decoding failure: a document that is not a JSON-RPC
 	// response is an *HTTPError; a read that failed part way (a timeout, a
-	// dropped connection) is reported as itself.
+	// dropped connection, a value over the limit) is reported as itself.
 	fail := func(err error) error {
 		if isStructural(err) {
-			// The decoder stops reading where the document went wrong, which
-			// may be inside a secret the body echoes: read the rest of what
-			// httpError keeps, so it finds that secret whole.
-			_, _ = io.CopyN(head, resp.Body, int64(head.limit-head.buf.Len()))
-			return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, head.buf.Bytes(), secrets))
+			return notJSONRPC()
 		}
 		return fmt.Errorf("%s: read response: %w", method, withoutURL(err))
 	}
+	ok := is2xx(resp.StatusCode)
 
 	if err := jsonstream.ExpectDelim(dec, '{'); err != nil {
 		return fail(err)
@@ -349,6 +395,13 @@ func (c *Client) CallStream(ctx context.Context, method string, params any, deco
 				return fail(err)
 			}
 		case "result":
+			if !ok {
+				// Not a success, whatever it holds: never passed on.
+				if err := jsonstream.SkipValue(dec); err != nil {
+					return fail(err)
+				}
+				continue
+			}
 			tok, err := dec.Token()
 			if err != nil {
 				return fail(err)
@@ -357,19 +410,19 @@ func (c *Client) CallStream(ctx context.Context, method string, params any, deco
 				// A null result: whether an error member is present decides.
 				continue
 			}
-			open, ok := tok.(json.Delim)
-			if !ok || (open != '{' && open != '[') {
-				return fmt.Errorf("%s: decode result: result is %v, not an object or array", method, tok)
+			open, isDelim := tok.(json.Delim)
+			if !isDelim || (open != '{' && open != '[') {
+				return fmt.Errorf("%s: decode result: result is %s, not an object or array", method, jsonstream.Describe(tok))
 			}
 			if err := decodeResult(dec, open); err != nil {
-				return fmt.Errorf("%s: decode result: %w", method, withoutURL(err))
+				return fmt.Errorf("%s: decode result: %w", method, decodeError(withoutURL(err), secrets))
 			}
 			closing := json.Delim('}')
 			if open == '[' {
 				closing = ']'
 			}
 			if err := jsonstream.ExpectDelim(dec, closing); err != nil {
-				return fmt.Errorf("%s: decode result: %w", method, withoutURL(err))
+				return fmt.Errorf("%s: decode result: %w", method, decodeError(withoutURL(err), secrets))
 			}
 			sawResult = true
 		default:
@@ -383,11 +436,39 @@ func (c *Client) CallStream(ctx context.Context, method string, params any, deco
 	}
 	switch {
 	case rpcErr != nil:
-		return fmt.Errorf("%s: %w", method, rpcErr.scrubbed(secrets))
-	case !sawResult:
-		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, head.buf.Bytes(), secrets))
+		return fmt.Errorf("%s: %w", method, rpcErr.received(resp.StatusCode, secrets))
+	case !ok || !sawResult:
+		return notJSONRPC()
 	}
 	return nil
+}
+
+func is2xx(status int) bool { return status >= 200 && status <= 299 }
+
+// valueLimiter is the reader CallStream decodes from. It fails with
+// ErrResponseTooLarge once the decoder would hold more than max bytes it has
+// not consumed yet: the value it is reading (or the whitespace before one) is
+// larger than the client's limit. A stream of values each within the limit
+// is read to its end.
+type valueLimiter struct {
+	r    io.Reader
+	dec  *json.Decoder
+	max  int64
+	read int64
+}
+
+func (l *valueLimiter) Read(p []byte) (int, error) {
+	// The decoder holds what it has read from its InputOffset on.
+	room := l.max + 1 - (l.read - l.dec.InputOffset())
+	if room <= 0 {
+		return 0, fmt.Errorf("%w (one value over %d bytes)", ErrResponseTooLarge, l.max)
+	}
+	if int64(len(p)) > room {
+		p = p[:room]
+	}
+	n, err := l.r.Read(p)
+	l.read += int64(n)
+	return n, err
 }
 
 // isStructural reports whether err means the bytes read so far are not the
@@ -398,7 +479,8 @@ func isStructural(err error) bool {
 		typeErr   *json.UnmarshalTypeError
 		tokenErr  *jsonstream.UnexpectedTokenError
 	)
-	return errors.Is(err, io.EOF) || errors.As(err, &syntaxErr) || errors.As(err, &typeErr) || errors.As(err, &tokenErr)
+	return errors.Is(err, io.EOF) || errors.Is(err, jsonstream.ErrTooDeep) ||
+		errors.As(err, &syntaxErr) || errors.As(err, &typeErr) || errors.As(err, &tokenErr)
 }
 
 // post sends one request. On success the caller must close the response body
@@ -494,20 +576,50 @@ func readLimited(r io.Reader, limit int64) ([]byte, error) {
 // whole.
 func errorBodyKeep(secrets *redact.Secrets) int { return maxErrorBodyBytes + secrets.Longest() }
 
-func httpError(status int, body []byte, secrets *redact.Secrets) *HTTPError {
+// httpError builds the *HTTPError of a response that is not a JSON-RPC answer.
+// body is the start of the response, and more reports whether the response
+// goes on (or may go on) past it.
+func httpError(status int, body []byte, more bool, secrets *redact.Secrets) *HTTPError {
 	if keep := errorBodyKeep(secrets); len(body) > keep {
-		body = body[:keep]
+		body, more = body[:keep], true
 	}
 	// Scrubbed before and after removing control characters: a secret the
-	// server split with one would otherwise be joined up again.
-	text := secrets.Scrub(cleanText(secrets.Scrub(string(body))))
+	// server split with one would otherwise be joined up again. Where the body
+	// was cut, possibly inside a secret, its end is dropped.
+	text := secrets.ScrubPrefix(string(body), more, cleanText)
 	if len(text) > maxErrorBodyBytes {
 		text = strings.ToValidUTF8(text[:maxErrorBodyBytes], "")
 	}
 	return &HTTPError{StatusCode: status, Body: strings.TrimSpace(text)}
 }
 
-// cleanText removes control characters and invalid UTF-8 from server text.
+// decodeError returns err, a failure to decode a result, with the call's
+// credentials replaced in its text and the text cut to maxDecodeErrorBytes: a
+// decoder may quote the daemon's answer. errors.Is and errors.As still see
+// err.
+func decodeError(err error, secrets *redact.Secrets) error {
+	text := err.Error()
+	msg := secrets.Scrub(text)
+	if len(msg) > maxDecodeErrorBytes {
+		msg = strings.ToValidUTF8(msg[:maxDecodeErrorBytes], "") + "..."
+	}
+	if msg == text {
+		return err
+	}
+	return &rewordedError{err: err, msg: msg}
+}
+
+// rewordedError is err with its text replaced by msg.
+type rewordedError struct {
+	err error
+	msg string
+}
+
+func (e *rewordedError) Error() string { return e.msg }
+func (e *rewordedError) Unwrap() error { return e.err }
+
+// cleanText removes control characters and invalid UTF-8 from server text,
+// one rune at a time (see redact.Secrets.ScrubPrefix).
 func cleanText(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r == unicode.ReplacementChar || (unicode.IsControl(r) && r != ' ') {
@@ -517,10 +629,11 @@ func cleanText(s string) string {
 	}, s)
 }
 
-// scrubbed returns e with the call's credentials replaced in Message and
-// Data.
-func (e *Error) scrubbed(secrets *redact.Secrets) *Error {
+// received returns e as read from an answer with HTTP status status: with
+// HTTPStatus set and the call's credentials replaced in Message and Data.
+func (e *Error) received(status int, secrets *redact.Secrets) *Error {
 	out := *e
+	out.HTTPStatus = status
 	out.Message = secrets.Scrub(e.Message)
 	if len(e.Data) > 0 {
 		if data := secrets.Scrub(string(e.Data)); data != string(e.Data) {

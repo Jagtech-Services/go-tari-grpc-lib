@@ -6,17 +6,47 @@ package jsonstream
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 )
 
+// MaxDepth is the deepest nesting of arrays and objects SkipValue reads
+// through: the limit encoding/json's Decode applies to a value. The decoder
+// keeps a little state for every array or object Token opens, so without a
+// limit a server could make it hold any amount by opening them without end.
+const MaxDepth = 10000
+
+// ErrTooDeep is returned by SkipValue for a value nested deeper than MaxDepth.
+var ErrTooDeep = fmt.Errorf("value nested deeper than %d arrays and objects", MaxDepth)
+
 // UnexpectedTokenError reports a token other than the one the document's
-// expected shape calls for.
+// expected shape calls for. Its message names the kind of token it got (see
+// Describe), never its value, which is server text.
 type UnexpectedTokenError struct {
 	Want string
 	Got  json.Token
 }
 
 func (e *UnexpectedTokenError) Error() string {
-	return fmt.Sprintf("expected %s, got %v", e.Want, e.Got)
+	return fmt.Sprintf("expected %s, got %s", e.Want, Describe(e.Got))
+}
+
+// Describe names the kind of tok for an error message ("a string", "a
+// number", "null", or the delimiter) without its value: a string or number is
+// server text, which may echo a credential and has no length limit.
+func Describe(tok json.Token) string {
+	switch v := tok.(type) {
+	case nil:
+		return "null"
+	case json.Delim:
+		return strconv.Quote(v.String())
+	case string:
+		return "a string"
+	case float64, json.Number:
+		return "a number"
+	case bool:
+		return strconv.FormatBool(v)
+	}
+	return fmt.Sprintf("a %T", tok)
 }
 
 // ExpectDelim reads the next token from dec and fails unless it is want.
@@ -44,8 +74,8 @@ func ObjectKey(dec *json.Decoder) (string, error) {
 	return key, nil
 }
 
-// SkipValue reads past the next value in dec, however deeply nested, without
-// keeping it.
+// SkipValue reads past the next value in dec without keeping it. It fails
+// with ErrTooDeep on a value nested deeper than MaxDepth.
 func SkipValue(dec *json.Decoder) error {
 	depth := 0
 	for {
@@ -55,7 +85,9 @@ func SkipValue(dec *json.Decoder) error {
 		}
 		switch tok {
 		case json.Delim('{'), json.Delim('['):
-			depth++
+			if depth++; depth > MaxDepth {
+				return ErrTooDeep
+			}
 		case json.Delim('}'), json.Delim(']'):
 			depth--
 		}
