@@ -124,7 +124,7 @@ func checkKey(which string, key [keyLen]byte) error {
 		return fmt.Errorf("%w: %s key is the identity point", ErrInvalidAddress, which)
 	}
 	var e ristretto255.Element
-	if err := e.Decode(key[:]); err != nil {
+	if _, err := e.SetCanonicalBytes(key[:]); err != nil {
 		return fmt.Errorf("%w: %s key is not a canonical Ristretto255 point", ErrInvalidAddress, which)
 	}
 	return nil
