@@ -127,7 +127,10 @@ func ErrorCode(err error) (code int, ok bool) {
 // JSON-RPC response, for example a 401 from an authenticating proxy, a
 // proxy's 404, or the HTML page (HTTP 200) a daemon's web UI answers a wrong
 // path with, and when an answer whose status is not 2xx carries no
-// JSON-RPC error object (whatever result it carries is not trusted).
+// JSON-RPC error object (whatever result it carries is not trusted). Its text
+// says which: "HTTP <status>, response is not JSON-RPC", or, for a JSON-RPC
+// answer with a result, "HTTP <status>, JSON-RPC result with a non-2xx status
+// (not trusted)".
 type HTTPError struct {
 	StatusCode int
 	// Body is the start of the response body, with control characters removed
@@ -136,13 +139,20 @@ type HTTPError struct {
 	// may echo the request. Where the body was cut, its end is dropped, since
 	// a credential cut in two cannot be recognised.
 	Body string
+	// result reports that the response was a JSON-RPC answer with a result,
+	// refused only because its status is not 2xx.
+	result bool
 }
 
 func (e *HTTPError) Error() string {
-	if e.Body == "" {
-		return fmt.Sprintf("HTTP %d, response is not JSON-RPC", e.StatusCode)
+	what := "response is not JSON-RPC"
+	if e.result {
+		what = "JSON-RPC result with a non-2xx status (not trusted)"
 	}
-	return fmt.Sprintf("HTTP %d, response is not JSON-RPC: %q", e.StatusCode, e.Body)
+	if e.Body == "" {
+		return fmt.Sprintf("HTTP %d, %s", e.StatusCode, what)
+	}
+	return fmt.Sprintf("HTTP %d, %s: %q", e.StatusCode, what, e.Body)
 }
 
 // Client is a JSON-RPC client for one daemon endpoint. It is safe for concurrent
@@ -307,7 +317,9 @@ func (c *Client) Call(ctx context.Context, method string, params, result any, op
 		return fmt.Errorf("%s: %w", method, decoded.Error.received(resp.StatusCode, secrets))
 	}
 	if !is2xx(resp.StatusCode) || len(decoded.Result) == 0 {
-		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, raw, false, secrets))
+		httpErr := httpError(resp.StatusCode, raw, false, secrets)
+		httpErr.result = len(decoded.Result) > 0
+		return fmt.Errorf("%s: %w", method, httpErr)
 	}
 	if result != nil {
 		if err := json.Unmarshal(decoded.Result, result); err != nil {
@@ -358,20 +370,24 @@ func (c *Client) CallStream(ctx context.Context, method string, params any, deco
 	body := &valueLimiter{r: io.TeeReader(resp.Body, head), max: c.maxResponseBytes}
 	dec := json.NewDecoder(body)
 	body.dec = dec
-	// notJSONRPC reports the response as an *HTTPError. The decoder stops
-	// reading where the document went wrong (or ended), which may be inside a
-	// secret the body echoes: read the rest of what httpError keeps first, so
-	// that it finds that secret whole, or learns the body was cut.
-	notJSONRPC := func() error {
+	// notJSONRPC reports the response as an *HTTPError; result reports that
+	// it was a JSON-RPC answer with a result, refused for its status. The
+	// decoder stops reading where the document went wrong (or ended), which
+	// may be inside a secret the body echoes: read the rest of what httpError
+	// keeps first, so that it finds that secret whole, or learns the body was
+	// cut.
+	notJSONRPC := func(result bool) error {
 		_, err := io.CopyN(head, resp.Body, int64(head.limit-head.buf.Len()))
-		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, head.buf.Bytes(), err != io.EOF, secrets))
+		httpErr := httpError(resp.StatusCode, head.buf.Bytes(), err != io.EOF, secrets)
+		httpErr.result = result
+		return fmt.Errorf("%s: %w", method, httpErr)
 	}
 	// fail classifies a decoding failure: a document that is not a JSON-RPC
 	// response is an *HTTPError; a read that failed part way (a timeout, a
 	// dropped connection, a value over the limit) is reported as itself.
 	fail := func(err error) error {
 		if isStructural(err) {
-			return notJSONRPC()
+			return notJSONRPC(false)
 		}
 		return fmt.Errorf("%s: read response: %w", method, withoutURL(err))
 	}
@@ -382,7 +398,9 @@ func (c *Client) CallStream(ctx context.Context, method string, params any, deco
 	}
 	var (
 		sawResult bool
-		rpcErr    *Error
+		// refusedResult: a result came with a status that is not 2xx.
+		refusedResult bool
+		rpcErr        *Error
 	)
 	for dec.More() {
 		key, err := jsonstream.ObjectKey(dec)
@@ -400,6 +418,7 @@ func (c *Client) CallStream(ctx context.Context, method string, params any, deco
 				if err := jsonstream.SkipValue(dec); err != nil {
 					return fail(err)
 				}
+				refusedResult = true
 				continue
 			}
 			tok, err := dec.Token()
@@ -438,7 +457,7 @@ func (c *Client) CallStream(ctx context.Context, method string, params any, deco
 	case rpcErr != nil:
 		return fmt.Errorf("%s: %w", method, rpcErr.received(resp.StatusCode, secrets))
 	case !ok || !sawResult:
-		return notJSONRPC()
+		return notJSONRPC(refusedResult)
 	}
 	return nil
 }
@@ -596,7 +615,9 @@ func httpError(status int, body []byte, more bool, secrets *redact.Secrets) *HTT
 // decodeError returns err, a failure to decode a result, with the call's
 // credentials replaced in its text and the text cut to maxDecodeErrorBytes: a
 // decoder may quote the daemon's answer. errors.Is and errors.As still see
-// err.
+// err, but where its text was changed errors.Unwrap does not return it: an
+// error reporter that records the text of every error in a chain (as
+// sentry-go does) would record the text that was replaced.
 func decodeError(err error, secrets *redact.Secrets) error {
 	text := err.Error()
 	msg := secrets.Scrub(text)
@@ -609,14 +630,17 @@ func decodeError(err error, secrets *redact.Secrets) error {
 	return &rewordedError{err: err, msg: msg}
 }
 
-// rewordedError is err with its text replaced by msg.
+// rewordedError is err with its text replaced by msg. It has no Unwrap
+// method, so that walking the chain with errors.Unwrap never reaches err's
+// text; Is and As still match err.
 type rewordedError struct {
 	err error
 	msg string
 }
 
-func (e *rewordedError) Error() string { return e.msg }
-func (e *rewordedError) Unwrap() error { return e.err }
+func (e *rewordedError) Error() string        { return e.msg }
+func (e *rewordedError) Is(target error) bool { return errors.Is(e.err, target) }
+func (e *rewordedError) As(target any) bool   { return errors.As(e.err, target) }
 
 // cleanText removes control characters and invalid UTF-8 from server text,
 // one rune at a time (see redact.Secrets.ScrubPrefix).

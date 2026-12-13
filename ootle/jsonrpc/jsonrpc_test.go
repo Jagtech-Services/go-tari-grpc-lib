@@ -835,8 +835,24 @@ func TestSecretCutAtTheLimitDoesNotLeak(t *testing.T) {
 }
 
 // TestNon2xxResultIsAnError: a JSON-RPC result in an answer whose status is
-// not 2xx is not trusted; a JSON-RPC error object still is the daemon's.
+// not 2xx is not trusted; a JSON-RPC error object still is the daemon's. The
+// *HTTPError says which it was: a JSON-RPC result refused for its status, or
+// an answer that is not JSON-RPC.
 func TestNon2xxResultIsAnError(t *testing.T) {
+	checkWording := func(t *testing.T, err error, result bool) {
+		t.Helper()
+		var httpErr *HTTPError
+		if !errors.As(err, &httpErr) {
+			t.Fatalf("error %v, want an *HTTPError", err)
+		}
+		text := err.Error()
+		if got := strings.Contains(text, "JSON-RPC result with a non-2xx status"); got != result {
+			t.Errorf("error %q: says it was a JSON-RPC result: %v, want %v", text, got, result)
+		}
+		if got := strings.Contains(text, "response is not JSON-RPC"); got == result {
+			t.Errorf("error %q: says it was not JSON-RPC: %v, want %v", text, got, !result)
+		}
+	}
 	for _, status := range []int{http.StatusMovedPermanently, http.StatusNotFound, http.StatusBadGateway} {
 		c := server(t, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(status)
@@ -848,14 +864,31 @@ func TestNon2xxResultIsAnError(t *testing.T) {
 		if !errors.As(err, &httpErr) || httpErr.StatusCode != status {
 			t.Errorf("Call, HTTP %d with a result: error %v, result %v; want an *HTTPError", status, err, out)
 		}
+		checkWording(t, err, true)
 		var got []int
 		err = c.CallStream(context.Background(), "m", nil, listUtxos(&got))
 		if !errors.As(err, &httpErr) || httpErr.StatusCode != status {
 			t.Errorf("CallStream, HTTP %d with a result: error %v; want an *HTTPError", status, err)
 		}
+		checkWording(t, err, true)
 		if len(got) != 0 {
 			t.Errorf("CallStream, HTTP %d: the result reached the StreamFunc: %v", status, got)
 		}
+	}
+	// The same status with an answer that is not JSON-RPC, or is cut short
+	// after its result, keeps saying so.
+	for _, body := range []string{
+		`<html>502 Bad Gateway</html>`,
+		`{"jsonrpc":"2.0","id":1}`,
+		`{"jsonrpc":"2.0","id":1,"result":{"utxos":[]},`,
+	} {
+		c := server(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			writeJSON(w, body)
+		})
+		checkWording(t, c.Call(context.Background(), "m", nil, nil), false)
+		var got []int
+		checkWording(t, c.CallStream(context.Background(), "m", nil, listUtxos(&got)), false)
 	}
 	c := server(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -986,12 +1019,41 @@ type echoingResult struct{}
 
 var errEchoing = errors.New("refused")
 
+// echoError is the part of echoingResult's error that quotes what it was
+// given.
+type echoError struct{ given string }
+
+func (e *echoError) Error() string { return e.given }
+
 func (*echoingResult) UnmarshalJSON(b []byte) error {
-	return fmt.Errorf("%w: %s", errEchoing, b)
+	return fmt.Errorf("%w: %w", errEchoing, &echoError{given: string(b)})
+}
+
+// errorChain returns err and every error errors.Unwrap (or an Unwrap
+// returning a list) reaches from it: what an error reporter that records each
+// layer of an error, such as sentry-go's, records.
+func errorChain(err error) []error {
+	var chain []error
+	for todo := []error{err}; len(todo) > 0; {
+		e := todo[0]
+		todo = todo[1:]
+		if e == nil {
+			continue
+		}
+		chain = append(chain, e)
+		switch u := e.(type) {
+		case interface{ Unwrap() error }:
+			todo = append(todo, u.Unwrap())
+		case interface{ Unwrap() []error }:
+			todo = append(todo, u.Unwrap()...)
+		}
+	}
+	return chain
 }
 
 // TestDecodeErrorsAreScrubbed: a decoder's error may quote the server's
-// answer, so its text is scrubbed and bounded, while errors.Is still sees it.
+// answer, so its text is scrubbed and bounded, in every error the chain
+// exposes to errors.Unwrap, while errors.Is still sees it.
 func TestDecodeErrorsAreScrubbed(t *testing.T) {
 	const token = "tw_bearer-token-0123456789"
 	body := `{"jsonrpc":"2.0","id":1,"result":{"seen":"Bearer ` + token + strings.Repeat("x", 100_000) + `","utxos":[]}}`
@@ -1001,11 +1063,17 @@ func TestDecodeErrorsAreScrubbed(t *testing.T) {
 		if !errors.Is(err, errEchoing) {
 			t.Fatalf("error %v does not wrap the decoder's", err)
 		}
-		if piece, ok := leaks(err.Error(), token); ok {
-			t.Errorf("error leaks %q: %.200s", piece, err)
+		var echo *echoError
+		if !errors.As(err, &echo) {
+			t.Fatalf("errors.As does not find the decoder's *echoError in %v", err)
 		}
-		if len(err.Error()) > 2*maxErrorBodyBytes+100 {
-			t.Errorf("error is %d bytes", len(err.Error()))
+		for i, layer := range errorChain(err) {
+			if piece, ok := leaks(layer.Error(), token); ok {
+				t.Errorf("layer %d (%T) leaks %q: %.200s", i, layer, piece, layer)
+			}
+			if len(layer.Error()) > 2*maxErrorBodyBytes+100 {
+				t.Errorf("layer %d (%T) is %d bytes", i, layer, len(layer.Error()))
+			}
 		}
 	}
 	t.Run("Call", func(t *testing.T) {
