@@ -92,33 +92,42 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		finding, decl string
 		phrases       []string
 	}{
-		// A Finalized Abort is not final before max_epoch, and the indexer
-		// keeps answering a remembered Abort.
+		// A Finalized Abort is not final until the network's epoch is more
+		// than 3 past max_epoch (a COMMIT can finalize up to two epochs
+		// past it: R2-NODES-2), and the indexer keeps answering a
+		// remembered Abort.
 		{"NODES-1", "ErrAmbiguousSubmit", []string{
 			"Commit settles it, and only as far as its execution result says",
-			"does not settle it before the transaction's max_epoch has passed",
-			"commits nothing, and consensus sequences the same transaction again when",
-			"Until the transaction has a Finalized Commit or its max_epoch has",
+			"does not settle it until the network's\ncurrent epoch is more than 3 epochs past the transaction's max_epoch",
+			"TRANSACTION_EXPIRY_GRACE_EPOCHS",
+			"commits nothing, and\nconsensus sequences the same transaction again when",
+			"finalize as COMMIT up to two epochs past its max_epoch",
+			"Until the transaction has a Finalized Commit or the network's epoch is\nmore than 3 past its max_epoch",
 			"does\nnot drop one when the transaction is sequenced again",
-			"confirm an Abort with a validator node of a committee the",
+			"confirm an Abort with a validator node of a\ncommittee the transaction involves",
+			"before then, a validator node's Abort is not final either",
 		}},
-		{"NODES-1", "Client.SubmitTransaction", []string{"a Finalized Abort is not final"}},
+		{"NODES-1", "Client.SubmitTransaction", []string{"a Finalized Abort is not final\nuntil the network's epoch is more than 3 epochs past"}},
 		{"NODES-1", "Client.GetTransactionResult", []string{
-			"A Finalized Abort is final only once the",
+			"A Finalized Abort is final only once the\nnetwork's current epoch is more than 3 epochs past",
+			"it may commit (up to two epochs\npast it)",
 			"remembers, aborts included, without asking the committee again",
-			"confirm an Abort with a validator node of a committee the transaction",
+			"once the network's epoch is more\nthan 3 past max_epoch, confirm an Abort with a validator node",
 		}},
-		{"NODES-1", "IndexerTransactionFinalizedResult", []string{"an Abort only once the transaction's max_epoch has passed"}},
+		{"NODES-1", "IndexerTransactionFinalizedResult", []string{"an Abort only once the network's epoch is more than 3 epochs past the\ntransaction's max_epoch"}},
 		{"NODES-1", "TransactionFinalized", []string{
-			"An Abort is not final before the transaction's max_epoch has passed",
-			"a replacement must spend the same inputs as the aborted transaction",
-			"can keep answering Abort after a later attempt committed",
+			"An Abort is not final until the network's epoch is more than 3 epochs\npast the transaction's max_epoch",
+			"finalize as COMMIT up to two epochs past its max_epoch",
+			"a replacement must spend the same inputs as\nthe aborted transaction",
+			"can keep\nanswering Abort after a later attempt committed",
 		}},
-		{"NODES-1", "Decision", []string{"Abort is not final before the transaction's max_epoch has passed"}},
+		{"NODES-1", "TransactionRejected", []string{"Until the network's epoch is more than 3 epochs past the transaction's\nmax_epoch"}},
+		{"NODES-1", "Decision", []string{"Abort is not final until the network's epoch is more than 3 epochs past\nthe transaction's max_epoch"}},
 		{"NODES-1", "package", []string{
 			"only a Finalized Commit settles it",
-			"is final only once the network's current epoch is past the transaction's",
-			"confirm an Abort with a validator node (see ErrAmbiguousSubmit)",
+			"is final only once the network's current epoch is more than 3 epochs past\n// the transaction's max_epoch",
+			"finalize it as COMMIT up to two epochs past it",
+			"confirm an Abort with a\n// validator node (see ErrAmbiguousSubmit)",
 		}},
 		// A local-only 404 is a cache miss.
 		{"NODES-4", "Client.GetSubstate", []string{
@@ -150,6 +159,32 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		for _, phrase := range tc.phrases {
 			if !strings.Contains(text, phrase) {
 				t.Errorf("%s: the doc of %s no longer says %q", tc.finding, tc.decl, phrase)
+			}
+		}
+	}
+
+	// Claims review findings removed because they are false must not come
+	// back, in any declaration's doc or the package's.
+	flat := func(s string) string {
+		return strings.Join(strings.Fields(strings.ReplaceAll(s, "//", " ")), " ")
+	}
+	src, err := os.ReadFile("doc.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs["package"] = string(src)
+	for _, tc := range []struct{ finding, phrase string }{
+		// A Finalized Abort is not final before the network's epoch is
+		// more than 3 past max_epoch.
+		{"NODES-1", "Only a Finalized answer is final"},
+		{"R2-NODES-2", "max_epoch has passed"},
+		{"R2-NODES-2", "max_epoch passing"},
+		{"R2-NODES-2", "epoch is past the transaction's max_epoch"},
+		{"R2-NODES-2", "epoch is past its max_epoch"},
+	} {
+		for decl, text := range docs {
+			if strings.Contains(flat(text), flat(tc.phrase)) {
+				t.Errorf("%s: the doc of %s says %q again", tc.finding, decl, tc.phrase)
 			}
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1178,6 +1179,59 @@ func TestEchoedCredentialsAreRedacted(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = c.GetInfo(context.Background())
+			srv.Close()
+			var se *StatusError
+			if !errors.As(err, &se) || se.StatusCode != 502 {
+				t.Fatalf("%s: err = %v", name, err)
+			}
+			for i := 0; i+6 <= len(token); i++ {
+				if strings.Contains(err.Error(), token[i:i+6]) {
+					t.Fatalf("%s, cut %d bytes into the token: error leaks %q", name, inSecret, token[i:i+6])
+				}
+			}
+		}
+	}
+	// A body cut short by a failed read (the connection drops, or the
+	// caller's deadline passes, inside an echoed secret) is cut as surely as
+	// one past the limit.
+	for name, send := range map[string]func(w http.ResponseWriter, r *http.Request, body string){
+		"connection dropped before Content-Length": func(w http.ResponseWriter, _ *http.Request, body string) {
+			w.Header().Set("Content-Length", "100000")
+			w.WriteHeader(502)
+			_, _ = io.WriteString(w, body)
+		},
+		"chunked body closed": func(w http.ResponseWriter, _ *http.Request, body string) {
+			conn, buf, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = buf.WriteString("HTTP/1.1 502 Bad Gateway\r\nTransfer-Encoding: chunked\r\n\r\n")
+			_, _ = buf.WriteString(strconv.FormatInt(int64(len(body)), 16) + "\r\n" + body + "\r\n")
+			_ = buf.Flush()
+		},
+		"deadline passed": func(w http.ResponseWriter, r *http.Request, body string) {
+			w.Header().Set("Content-Length", "100000")
+			w.WriteHeader(502)
+			_, _ = io.WriteString(w, body)
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+		},
+	} {
+		for _, inSecret := range []int{6, 20, len(token) / 2, len(token) - 1} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				send(w, r, "<html>bad gateway for "+r.URL.Path+"?key="+token[:inSecret])
+			}))
+			c, err := New(srv.URL + "/?key=" + token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			_, err = c.GetInfo(ctx)
+			cancel()
 			srv.Close()
 			var se *StatusError
 			if !errors.As(err, &se) || se.StatusCode != 502 {

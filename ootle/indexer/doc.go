@@ -73,13 +73,16 @@
 // error after which the transaction may have been submitted. Reconcile with
 // GetTransactionResult, but only a Finalized Commit settles it: Rejected is
 // a local record of this indexer, not a final outcome, and a Finalized Abort
-// is final only once the network's current epoch is past the transaction's
-// max_epoch, because consensus sequences an aborted transaction again when
-// it is resubmitted before then, and it may commit. Until the transaction
-// has a Finalized Commit or its max_epoch has passed, a replacement must
-// spend the same inputs. The indexer keeps answering a verified Abort it
-// remembers even after a later attempt committed, so once max_epoch has
-// passed, confirm an Abort with a validator node (see ErrAmbiguousSubmit).
+// is final only once the network's current epoch is more than 3 epochs past
+// the transaction's max_epoch (upstream's TRANSACTION_EXPIRY_GRACE_EPOCHS),
+// because consensus sequences an aborted transaction again when it is
+// resubmitted up to its max_epoch, and a shard group that prepared it can
+// still finalize it as COMMIT up to two epochs past it. Until the
+// transaction has a Finalized Commit or the network's epoch is more than 3
+// past its max_epoch, a replacement must spend the same inputs. The indexer
+// keeps answering a verified Abort it remembers even after a later attempt
+// committed, so once that point has passed, confirm an Abort with a
+// validator node (see ErrAmbiguousSubmit).
 // A Finalized Commit decision includes fee-only commits
 // (AcceptFeeRejectRest), so check the execution result, not
 // Decision.IsCommit alone, before treating a transaction as having done

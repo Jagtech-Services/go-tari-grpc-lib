@@ -93,7 +93,8 @@ func (c *Client) Health(ctx context.Context) (*Health, error) {
 	var h Health
 	decodeErr := decodeStrict(raw, &h)
 	if resp.StatusCode == http.StatusServiceUnavailable {
-		se := c.newStatusError(resp.Response, raw)
+		// readBody read the body whole (it fails on a read error).
+		se := c.newStatusError(resp.Response, raw, false)
 		if decodeErr != nil {
 			return nil, opErrorf(op, "%w", se)
 		}
@@ -351,7 +352,8 @@ func (c *Client) ListWatchedSubstates(ctx context.Context, req ListWatchedSubsta
 // which settles it only once it answers a Finalized Commit: a Rejected
 // answer is this indexer's own, non-final record (see TransactionRejected),
 // so it cannot resolve an ambiguous 400, and a Finalized Abort is not final
-// before the transaction's max_epoch has passed (see ErrAmbiguousSubmit).
+// until the network's epoch is more than 3 epochs past the transaction's
+// max_epoch (see ErrAmbiguousSubmit).
 func (c *Client) SubmitTransaction(ctx context.Context, req SubmitTransactionRequest) (*SubmitTransactionResponse, error) {
 	const op = "POST /transactions"
 	if len(req.Transaction) == 0 {
@@ -407,18 +409,20 @@ func (c *Client) ListRecentTransactions(ctx context.Context, req ListRecentTrans
 // fee-only commits, in which the main intent (a payment) was rejected and
 // only the fee charged: never record a payment as made from IsCommit alone
 // (see TransactionFinalized). A Finalized Abort is final only once the
-// network's current epoch is past the transaction's max_epoch: until then
-// consensus sequences the transaction again when it is resubmitted, and it
-// may commit. The indexer answers from the verified finalized results it
+// network's current epoch is more than 3 epochs past the transaction's
+// max_epoch: until then consensus sequences the transaction again when it is
+// resubmitted (up to its max_epoch), and it may commit (up to two epochs
+// past it). The indexer answers from the verified finalized results it
 // remembers, aborts included, without asking the committee again, so after
-// such a commit it can still answer Abort: once max_epoch has passed,
-// confirm an Abort with a validator node of a committee the transaction
-// involves (see ErrAmbiguousSubmit). A Rejected answer is this indexer's
-// local, non-final record (see TransactionRejected); Pending means no final
-// result yet. IsNotFound (a 404 the indexer answered) means the indexer does
-// not know the transaction: it may still be in flight, or past the indexer's
-// retention. A 404 without the indexer's error body (IsRouteNotFound) is a
-// routing answer and says nothing about the transaction.
+// such a commit it can still answer Abort: once the network's epoch is more
+// than 3 past max_epoch, confirm an Abort with a validator node of a
+// committee the transaction involves (see ErrAmbiguousSubmit). A Rejected
+// answer is this indexer's local, non-final record (see
+// TransactionRejected); Pending means no final result yet. IsNotFound (a 404
+// the indexer answered) means the indexer does not know the transaction: it
+// may still be in flight, or past the indexer's retention. A 404 without the
+// indexer's error body (IsRouteNotFound) is a routing answer and says
+// nothing about the transaction.
 func (c *Client) GetTransactionResult(ctx context.Context, id TransactionID, req GetTransactionResultQuery) (*GetTransactionResultResponse, error) {
 	var out GetTransactionResultResponse
 	if err := c.getQuery(ctx, "GET /transactions/{transaction_id}/result", "/transactions/"+id.String()+"/result", req, &out); err != nil {

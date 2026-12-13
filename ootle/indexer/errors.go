@@ -44,23 +44,31 @@ var ErrNotSent = jsonrpc.ErrNotSent
 //
 // Reconcile by transaction id with GetTransactionResult, but only a Finalized
 // Commit settles it, and only as far as its execution result says (a Commit
-// includes a fee-only commit: see TransactionFinalized). A Finalized Abort
-// does not settle it before the transaction's max_epoch has passed: an abort
-// commits nothing, and consensus sequences the same transaction again when
-// it is resubmitted (by anyone holding its bytes) until the network's
-// current epoch is past its max_epoch, so it can still commit. After a 400
-// in particular, the indexer has recorded the transaction as Rejected, and
+// includes a fee-only commit: see TransactionFinalized). A Finalized Abort,
+// like the lack of any result, does not settle it until the network's
+// current epoch is more than 3 epochs past the transaction's max_epoch
+// (upstream's TRANSACTION_EXPIRY_GRACE_EPOCHS,
+// crates/wallet/sdk/src/apis/transaction.rs). An abort commits nothing, and
+// consensus sequences the same transaction again when it is resubmitted (by
+// anyone holding its bytes) up to its max_epoch; a shard group that prepared
+// it by then waits an epoch longer for the others, so the transaction can
+// still finalize as COMMIT up to two epochs past its max_epoch
+// (LOCAL_PREPARED_GRACE_EPOCHS,
+// crates/storage/src/consensus_models/transaction_pool.rs), and the third
+// leaves the indexer time to serve that result. After a 400 in particular,
+// the indexer has recorded the transaction as Rejected, and
 // GetTransactionResult reports that local, non-final record (see
 // TransactionRejected) while an earlier committee member may still sequence
-// it. Until the transaction has a Finalized Commit or its max_epoch has
-// passed, a replacement must spend the same inputs.
+// it. Until the transaction has a Finalized Commit or the network's epoch is
+// more than 3 past its max_epoch, a replacement must spend the same inputs.
 //
 // The indexer remembers up to 4096 finalized results it has verified, aborts
 // included, answers from them without asking the committee again, and does
 // not drop one when the transaction is sequenced again, so it can keep
-// answering Abort after a later attempt committed. Once max_epoch has
-// passed, confirm an Abort with a validator node of a committee the
-// transaction involves (ootle/validatornode), not through the same indexer.
+// answering Abort after a later attempt committed. Once the network's epoch
+// is more than 3 past max_epoch, confirm an Abort with a validator node of a
+// committee the transaction involves (ootle/validatornode), not through the
+// same indexer; before then, a validator node's Abort is not final either.
 //
 // The wrapped error is still available to errors.As (*StatusError).
 //

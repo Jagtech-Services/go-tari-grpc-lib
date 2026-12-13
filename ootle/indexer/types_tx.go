@@ -71,8 +71,9 @@ type ProvenTransactionReceipt struct {
 // transaction exists or will finalize.
 //
 // Only Finalized can be final: a Commit as far as its execution result says,
-// an Abort only once the transaction's max_epoch has passed (see
-// TransactionFinalized). Rejected is not final: see TransactionRejected.
+// an Abort only once the network's epoch is more than 3 epochs past the
+// transaction's max_epoch (see TransactionFinalized). Rejected is not final:
+// see TransactionRejected.
 //
 // Upstream: clients/tari_indexer_client/src/types.rs#IndexerTransactionFinalizedResult
 type IndexerTransactionFinalizedResult struct {
@@ -92,18 +93,24 @@ type IndexerTransactionFinalizedResult struct {
 // GetTransaction's Summary.Outcome == OutcomeCommit; treat a Commit with a nil
 // ExecutionResult as an unknown outcome, as upstream's SDK does.
 //
-// An Abort is not final before the transaction's max_epoch has passed. An
-// abort commits nothing, and consensus sequences an aborted transaction
-// again when it is resubmitted (by anyone holding its bytes) until the
-// network's current epoch is past its max_epoch, so it can still commit
-// (crates/consensus/src/hotstuff/on_receive_new_transaction.rs). Until then
-// a replacement must spend the same inputs as the aborted transaction, or
-// wait out its max_epoch. The indexer remembers the finalized results it has
-// verified, aborts included, and answers from them without asking the
-// committee again (applications/tari_indexer/src/network_client.rs), so it
-// can keep answering Abort after a later attempt committed: once max_epoch
-// has passed, confirm an Abort with a validator node of a committee the
-// transaction involves.
+// An Abort is not final until the network's epoch is more than 3 epochs
+// past the transaction's max_epoch (upstream's
+// TRANSACTION_EXPIRY_GRACE_EPOCHS, crates/wallet/sdk/src/apis/transaction.rs).
+// An abort commits nothing, and consensus sequences an aborted transaction
+// again when it is resubmitted (by anyone holding its bytes) up to its
+// max_epoch (crates/consensus/src/hotstuff/on_receive_new_transaction.rs); a
+// shard group that prepared it by then waits an epoch longer for the others,
+// so it can still finalize as COMMIT up to two epochs past its max_epoch
+// (crates/storage/src/consensus_models/transaction_pool.rs,
+// LOCAL_PREPARED_GRACE_EPOCHS), and the third leaves the indexer time to
+// serve that result. Until then a replacement must spend the same inputs as
+// the aborted transaction, or wait those epochs out. The indexer remembers
+// the finalized results it has verified, aborts included, and answers from
+// them without asking the committee again
+// (applications/tari_indexer/src/network_client.rs), so it can keep
+// answering Abort after a later attempt committed: once the network's epoch
+// is more than 3 past max_epoch, confirm an Abort with a validator node of a
+// committee the transaction involves.
 type TransactionFinalized struct {
 	FinalDecision Decision `json:"final_decision"`
 	// ExecutionResult is the CBOR-encoded ExecuteResult, as the committee
@@ -127,8 +134,9 @@ type TransactionFinalized struct {
 // transaction can still be sequenced. GetTransactionResult reports this
 // record ahead of the committee's Pending (and ahead of a committee it cannot
 // reach), and reports Finalized instead once the committee has a final result.
-// Until the transaction's max_epoch has passed, a replacement must spend the
-// same inputs (so that at most one of the two can commit) or wait for the
+// Until the network's epoch is more than 3 epochs past the transaction's
+// max_epoch (see TransactionFinalized), a replacement must spend the same
+// inputs (so that at most one of the two can commit) or wait for the
 // original to expire: building a fresh payment on a Rejected result can pay
 // twice.
 type TransactionRejected struct {

@@ -594,9 +594,9 @@ const (
 // result and treats a Commit without one as unknown
 // (crates/ootle_sdk_core/src/result.rs).
 //
-// Abort is not final before the transaction's max_epoch has passed: an
-// aborted transaction that is resubmitted is sequenced again and may commit
-// (see TransactionFinalized).
+// Abort is not final until the network's epoch is more than 3 epochs past
+// the transaction's max_epoch: an aborted transaction that is resubmitted is
+// sequenced again and may commit (see TransactionFinalized).
 //
 // Upstream: crates/consensus_types/src/decision.rs#Decision
 type Decision struct {

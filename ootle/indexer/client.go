@@ -255,16 +255,19 @@ func containsInt(list []int, v int) bool {
 // statusError reads a non-2xx response into a StatusError.
 func (c *Client) statusError(resp *http.Response) *StatusError {
 	// One byte more than is kept, so that newStatusError can tell a body that
-	// went on past the limit.
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
-	return c.newStatusError(resp, raw)
+	// went on past the limit. A read that failed (the connection dropped, the
+	// deadline passed) leaves only the start of the body, cut as surely as
+	// one past the limit.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
+	return c.newStatusError(resp, raw, err != nil)
 }
 
 // newStatusError builds the StatusError of a response whose body (or its
-// start) is raw.
-func (c *Client) newStatusError(resp *http.Response, raw []byte) *StatusError {
-	cut := len(raw) > maxErrorBodyBytes
-	if cut {
+// start) is raw. more reports that the body went on past raw: reading it
+// stopped before its end.
+func (c *Client) newStatusError(resp *http.Response, raw []byte, more bool) *StatusError {
+	cut := more || len(raw) > maxErrorBodyBytes
+	if len(raw) > maxErrorBodyBytes {
 		raw = raw[:maxErrorBodyBytes]
 	}
 	se := &StatusError{
@@ -278,10 +281,12 @@ func (c *Client) newStatusError(resp *http.Response, raw []byte) *StatusError {
 	}
 	// Scrub before and after removing control characters, which could
 	// otherwise split a secret for the first pass and join it for the reader.
-	// A body cut at maxErrorBodyBytes may end inside a secret, which no scrub
-	// recognises: ScrubPrefix drops that end. Truncate last, so that no secret
-	// is cut into a part the scrub misses. (A cut body is never the indexer's
-	// own JSON error, so a FromIndexer message is never cut.)
+	// A body cut at maxErrorBodyBytes, or where reading it failed, may end
+	// inside a secret, which no scrub recognises: ScrubPrefix drops that end.
+	// Truncate last, so that no secret is cut into a part the scrub misses.
+	// (A body cut at the limit is never the indexer's own JSON error; one
+	// whose read failed after a whole JSON error loses the end of its
+	// message, which is the safe way to err.)
 	se.Message = truncateText(c.secrets.ScrubPrefix(msg, cut, cleanText), maxErrorMessageBytes)
 	return se
 }
