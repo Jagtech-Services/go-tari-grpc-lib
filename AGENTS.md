@@ -43,7 +43,7 @@ Run build + vet + gofmt + test before considering any change complete. CI will r
 - Don't silently change the licensing header or LICENSE file — that's a human decision, flag it instead.
 - Don't skip tests because "there weren't any before" — add coverage for what you touch.
 - Don't hand-edit anything under the generated proto/grpc output directories — regenerate via `scripts/update-tari-grpc.sh` instead.
-- Don't hand-edit `ootle/**/testdata/upstream-fingerprints.txt` — re-record with `OOTLE_DRIFT_UPDATE=1 scripts/check-ootle-drift.sh <tag>` after reviewing the upstream change, and never re-record just to make a failing drift check pass.
+- Don't hand-edit `ootle/**/testdata/upstream-*fingerprints.txt` (type and `drift.Dep` fingerprints, walletd's handler fingerprints, any other recorded upstream fingerprints) — re-record with `OOTLE_DRIFT_UPDATE=1 scripts/check-ootle-drift.sh <tag>` after reviewing the upstream change (for a reported `drift.Dep`, the code its message names), and never re-record just to make a failing drift check pass. Don't keep an upstream fingerprint or digest anywhere else, such as a constant in a test: record it through `OOTLE_DRIFT_UPDATE=1` so that re-recording after review is the only way to change it.
 
 ## Disclosure
 

@@ -50,7 +50,32 @@ var upstreamDeps = []drift.Dep{
 	// DateTime parses time::PrimitiveDateTime's human-readable form, which
 	// belongs to the time crate.
 	{Ref: drift.Ref{Path: "Cargo.lock", Name: "crate:time"}},
+	// The crates ambiguousSubmit rests on: axum's extractors answer 415 and
+	// 422, and tower-http's RequestBodyLimitLayer 413, before the submission
+	// handler runs.
+	{Ref: drift.Ref{Path: "Cargo.lock", Name: "crate:axum"}, Review: transportReview},
+	{Ref: drift.Ref{Path: "Cargo.lock", Name: "crate:tower-http"}, Review: transportReview},
+	// Encoded<T>: the CBOR bytes of substates, receipts, resources, events
+	// and execution results, written as base64 by hand-written serde.
+	{Ref: drift.Ref{Path: "crates/engine_types/src/encoded.rs", Name: "impl:Serialize:Encoded"}, Review: encodedReview},
+	{Ref: drift.Ref{Path: "crates/engine_types/src/encoded.rs", Name: "impl:Deserialize:Encoded"}, Review: encodedReview},
+	// The submission handler, the error responses it and the rest of the
+	// API answer with, the rate limiter, and the server's layer stack:
+	// together they decide which statuses come before anything is submitted.
+	{Ref: drift.Ref{Path: "applications/tari_indexer/src/rest_api/handlers/transactions.rs", Name: "fn:submit_transaction"}, Review: transportReview},
+	{Ref: drift.Ref{Path: "applications/tari_indexer/src/rest_api/error.rs", Name: "file:*"}, Review: transportReview},
+	{Ref: drift.Ref{Path: "applications/tari_indexer/src/rest_api/rate_limit.rs", Name: "fn:rate_limit_middleware"}, Review: transportReview},
+	{Ref: drift.Ref{Path: "applications/tari_indexer/src/rest_api/server.rs", Name: "fn:spawn"}, Review: transportReview},
 }
+
+// encodedReview is what a change to Encoded<T>'s serde asks the reviewer to
+// check.
+const encodedReview = "every field this package decodes from Encoded<T> (base64 of CBOR bytes: EncodedSubstate.Value, receipts, resources, events, execution results)"
+
+// transportReview is what a change to the submission path (the handler, the
+// error responses, the rate limiter, the layer stack, or a new axum or
+// tower-http version) asks the reviewer to check.
+const transportReview = "ambiguousSubmit in api.go (which statuses are answered before the submission handler runs, so prove nothing was submitted)"
 
 // TestUpstreamDrift compares this package with the tari-ootle source named by
 // OOTLE_UPSTREAM_SRC (skipped when it is not set): every marked type, the
@@ -578,4 +603,22 @@ func stripAngles(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// TestUpstreamDepsTransport (R2-DRIFT-4): the crates that ambiguousSubmit's
+// reading of 413, 415 and 422 rests on are fingerprinted with a review note,
+// so a new version fails the drift check until ambiguousSubmit has been
+// reviewed against it.
+func TestUpstreamDepsTransport(t *testing.T) {
+	for _, crate := range []string{"axum", "tower-http"} {
+		found := false
+		for _, d := range upstreamDeps {
+			if d.Ref == (drift.Ref{Path: "Cargo.lock", Name: "crate:" + crate}) && d.Review != "" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("upstreamDeps does not fingerprint the %s crate with a review note", crate)
+		}
+	}
 }

@@ -93,6 +93,10 @@ type Dep struct {
 	// marked type without derived serde, and every helper a marked type
 	// names, to be covered.
 	Covers []string
+	// Review, if set, says what else in this module rests on the code and
+	// must be reviewed when it changes, besides the Go types that mirror
+	// what it decides (an error classification, a limit). Failures name it.
+	Review string
 }
 
 func (r Ref) String() string { return r.Path + "#" + r.Name }
@@ -385,7 +389,10 @@ func (u *Upstream) Fingerprint(ref Ref) (string, error) {
 }
 
 // selectionFingerprint is a short digest of the code a selector names,
-// comments and formatting excluded.
+// comments and formatting (indentation, line wrapping, the trailing commas
+// rustfmt adds; see rustsrc.Normalize) excluded. Everything else in the
+// selection counts: a file:* selection changes with any code added to the
+// file.
 func (u *Upstream) selectionFingerprint(ref Ref) (string, error) {
 	var texts []string
 	if kind, name, _ := strings.Cut(ref.Name, ":"); kind == "crate" {
@@ -404,6 +411,9 @@ func (u *Upstream) selectionFingerprint(ref Ref) (string, error) {
 		}
 		if texts, err = f.Select(ref.Name); err != nil {
 			return "", fmt.Errorf("%s: %w", ref.Path, err)
+		}
+		for i, t := range texts {
+			texts[i] = rustsrc.Normalize(t)
 		}
 	}
 	h := sha256.New()
@@ -632,6 +642,16 @@ type tracked struct {
 	label string
 	// marked reports a marked type's definition (Compare checks it).
 	marked bool
+	// review is the Dep's Review.
+	review string
+}
+
+// todo says what to do about a change to tr before re-recording it.
+func (tr tracked) todo() string {
+	if tr.review != "" {
+		return "review " + tr.review + " against it"
+	}
+	return "compare it with the Go types that depend on it"
 }
 
 // trackedRefs lists the marked types of a package followed by its deps, each
@@ -655,7 +675,7 @@ func trackedRefs(marked []Marked, deps []Dep) ([]tracked, error) {
 			if len(d.Covers) > 0 {
 				label += " covering " + strings.Join(d.Covers, ", ")
 			}
-			out = append(out, tracked{ref: d.Ref, label: label})
+			out = append(out, tracked{ref: d.Ref, label: label, review: d.Review})
 		}
 	}
 	return out, nil
@@ -729,9 +749,9 @@ func CheckPackage(t testing.TB, src, dir string, deps ...Dep) {
 		want, ok := recorded[tr.ref]
 		switch {
 		case !ok:
-			t.Errorf("%s (%s) has no recorded fingerprint; review it and run with %s=1", tr.ref, tr.label, EnvUpdate)
+			t.Errorf("%s (%s) has no recorded fingerprint; %s, then run with %s=1", tr.ref, tr.label, tr.todo(), EnvUpdate)
 		case got != want:
-			t.Errorf("%s (%s) changed upstream since it was last reviewed; compare it with the Go types that depend on it, then run with %s=1", tr.ref, tr.label, EnvUpdate)
+			t.Errorf("%s (%s) changed upstream since it was last reviewed; %s, then run with %s=1", tr.ref, tr.label, tr.todo(), EnvUpdate)
 		}
 	}
 	for r := range recorded {

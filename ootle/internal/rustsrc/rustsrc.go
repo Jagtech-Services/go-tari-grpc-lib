@@ -39,7 +39,8 @@ type Item struct {
 	// alias, the aliased type), comments removed and whitespace collapsed.
 	Body string
 	// InTest reports that the item is compiled only for tests: it carries
-	// #[cfg(test)] or sits inside an item that does.
+	// a test-only cfg such as #[cfg(test)] (see TestOnlyCfg) or sits inside
+	// an item that does.
 	InTest bool
 	// Local reports that the item is defined inside a function, impl, trait
 	// or macro_rules body (a helper type, an associated type), not in a
@@ -135,15 +136,23 @@ func (f *File) Definitions(name string) []*Item {
 }
 
 // Fingerprint is a short digest of everything about the item that can affect
-// its wire form: kind, name, generics, attributes and body. Doc comments and
-// formatting do not affect it.
+// its wire form: kind, name, generics, attributes and body. Comments, doc
+// comments and formatting (indentation, line wrapping, the trailing commas
+// rustfmt adds; see Normalize) do not affect it.
 func (it *Item) Fingerprint() string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%s\x00%s\x00", it.Kind, it.Name, it.Generics)
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00", it.Kind, it.Name, Normalize(it.Generics))
 	for _, a := range it.Attrs {
-		fmt.Fprintf(h, "%s\x00", a)
+		fmt.Fprintf(h, "%s\x00", Normalize(a))
 	}
-	fmt.Fprintf(h, "%s\x00%s", it.Shape, it.Body)
+	body := it.Body
+	switch it.Shape {
+	case "named":
+		body = "{" + body + "}"
+	case "tuple":
+		body = "(" + body + ")"
+	}
+	fmt.Fprintf(h, "%s\x00%s", it.Shape, Normalize(body))
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
@@ -213,7 +222,7 @@ func Parse(src string) (*File, error) {
 			continue
 		}
 		for _, a := range it.Attrs {
-			if cfgTestRE.MatchString(a) {
+			if TestOnlyCfg(a) {
 				it.InTest = true
 			}
 		}

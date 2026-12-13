@@ -1,8 +1,6 @@
 package validatornode
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -50,7 +48,30 @@ var upstreamDeps = []drift.Dep{
 	// DateTime parses time::PrimitiveDateTime's human-readable form, which
 	// belongs to the time crate.
 	{Ref: drift.Ref{Path: "Cargo.lock", Name: "crate:time"}},
+	// submit_transaction's error mapping, on which submitOutcomeUnknown
+	// rests: -32602 (its params) and 400 (a dry run) before the mempool,
+	// -32600 only for the mempool's validation refusal, -32603 for any other
+	// mempool error.
+	{Ref: drift.Ref{Path: upstreamHandlers, Name: "fn:submit_transaction"}, Review: submitReview},
+	// The crates the error classification rests on: axum-jrpc answers every
+	// JSON-RPC call with HTTP 200 and raises -32700, -32600 and -32601
+	// before dispatch (and -32600 for a malformed body); axum's extractors
+	// and 2 MiB default body limit answer 413 and 415 before any handler
+	// runs.
+	{Ref: drift.Ref{Path: "Cargo.lock", Name: "crate:axum-jrpc"}, Review: transportReview},
+	{Ref: drift.Ref{Path: "Cargo.lock", Name: "crate:axum"}, Review: transportReview},
 }
+
+// submitReview is what a change to submit_transaction asks the reviewer to
+// check.
+const submitReview = "submitOutcomeUnknown in errors.go, which treats -32700, -32600, -32601, -32602 and 400 " +
+	"from submit_transaction as not submitted (each must still be raised only before the transaction reaches " +
+	"the mempool, or for the mempool's validation refusal)"
+
+// transportReview is what a new axum or axum-jrpc version asks the reviewer
+// to check.
+const transportReview = "nodeCode, refusedBeforeForwarding, submitOutcomeUnknown and the Code* docs in errors.go " +
+	"(which codes and statuses are raised before the handler runs, and that every node answer is HTTP 200)"
 
 // TestUpstreamDrift compares this package with the tari-ootle checkout named
 // by OOTLE_UPSTREAM_SRC (skipped when it is not set; run
@@ -114,40 +135,17 @@ func TestUpstreamDrift(t *testing.T) {
 		t.Errorf("this library lists %d methods, upstream dispatches %d", len(have), len(dispatched))
 	}
 
-	// submit_transaction's error mapping, on which submitOutcomeUnknown
-	// rests: -32602 (its params) and 400 (a dry run) before the mempool,
-	// -32600 only for the mempool's validation refusal, -32603 for any other
-	// mempool error.
-	if body, err := rustFnBody(code(upstreamHandlers), "pub async fn submit_transaction("); err != nil {
-		t.Errorf("%s: submit_transaction: %v; review submitOutcomeUnknown", upstreamHandlers, err)
-	} else if got := rustDigest(body); got != submitTransactionDigest {
-		t.Errorf("%s: submit_transaction changed since it was last reviewed (digest %s, reviewed %s). "+
-			"submitOutcomeUnknown treats -32700, -32600, -32601, -32602 and 400 from it as not submitted: "+
-			"check each is still raised only before the transaction reaches the mempool, or for the mempool's "+
-			"validation refusal, then set submitTransactionDigest. It now reads:\n%s",
-			upstreamHandlers, got, submitTransactionDigest, normaliseRust(dropLogStatements(body)))
-	}
+	// submit_transaction's error mapping is fingerprinted as a Dep
+	// (upstreamDeps), recorded with OOTLE_DRIFT_UPDATE=1 like the rest.
 	// -32600 is chosen by is_transaction_validator_error, which selects only
 	// the validation refusal.
 	if body, err := rustFnBody(code(upstreamMempErr), "pub fn is_transaction_validator_error("); err != nil ||
 		normaliseRust(body) != "matches!(self, MempoolError::TransactionValidationError(_))" {
 		t.Errorf("%s: is_transaction_validator_error changed%s; review submitOutcomeUnknown, which treats the -32600 it selects as not submitted", upstreamMempErr, because(err))
 	}
-	// The mempool validates a transaction in one place only, and refuses an
-	// invalid one before it propagates anything, so the validation refusal
-	// means the transaction was discarded unsent.
-	service := code(upstreamMempool)
-	if i := strings.Index(service, "#[cfg(test)]"); i >= 0 {
-		service = service[:i]
-	}
-	body, err := rustFnBody(service, "async fn handle_new_transaction(")
-	validate := strings.Index(body, ".validate(")
-	refusal := strings.Index(body, "if let Err(e) = validation_result {")
-	propagate := strings.Index(body, ".propagate(")
-	if err != nil || strings.Count(service, ".validate(") != 1 || validate < 0 || refusal < validate ||
-		propagate < refusal || strings.Count(service, ".propagate(") != strings.Count(body, ".propagate(") {
-		t.Errorf("%s: handle_new_transaction no longer refuses an invalid transaction before propagating it, or the mempool validates elsewhere%s; review submitOutcomeUnknown, which treats the validation refusal (-32600) as not submitted", upstreamMempool, because(err))
-	}
+	// Where the mempool raises the validation refusal, and what it does
+	// before and after it, is fingerprinted by TestUpstreamDriftSubmitPath
+	// (submitPathCode).
 
 	// The JSON-RPC route this client defaults to.
 	routes := strs(upstreamServer, `\.route\("([^"]+)",[^)]*\bpost\(handler\)`)
@@ -296,6 +294,48 @@ func TestUpstreamDrift(t *testing.T) {
 	}
 }
 
+// TestUpstreamDepsTransport (R2-DRIFT-4): the crates that the classification
+// of refusals as pre-submit rests on are fingerprinted with a review note, so
+// a new version fails the drift check until that classification has been
+// reviewed against it.
+func TestUpstreamDepsTransport(t *testing.T) {
+	for _, crate := range []string{"axum-jrpc", "axum"} {
+		found := false
+		for _, d := range upstreamDeps {
+			if d.Ref == (drift.Ref{Path: "Cargo.lock", Name: "crate:" + crate}) && d.Review != "" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("upstreamDeps does not fingerprint the %s crate with a review note", crate)
+		}
+	}
+}
+
+// TestUpstreamDepsSubmit checks submit_transaction's error mapping, on which
+// submitOutcomeUnknown rests, is a Dep whose fingerprint is recorded in
+// testdata (so OOTLE_DRIFT_UPDATE=1, after a review, is the only way to
+// accept a change to it) and whose drift message names that review.
+func TestUpstreamDepsSubmit(t *testing.T) {
+	ref := drift.Ref{Path: upstreamHandlers, Name: "fn:submit_transaction"}
+	found := false
+	for _, d := range upstreamDeps {
+		if d.Ref == ref && strings.Contains(d.Review, "submitOutcomeUnknown") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("upstreamDeps does not fingerprint %s#%s with a review of submitOutcomeUnknown", ref.Path, ref.Name)
+	}
+	recorded, err := os.ReadFile(filepath.Join("testdata", "upstream-fingerprints.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains("\n"+string(recorded), "\n"+ref.Path+"#"+ref.Name+" ") {
+		t.Errorf("testdata/upstream-fingerprints.txt records no fingerprint for %s#%s", ref.Path, ref.Name)
+	}
+}
+
 // because returns ": " and err's text, or "" for a nil err.
 func because(err error) string {
 	if err == nil {
@@ -304,41 +344,8 @@ func because(err error) string {
 	return ": " + err.Error()
 }
 
-// submitTransactionDigest is rustDigest of handlers.rs submit_transaction at
-// ootle.UpstreamVersion, whose error mapping submitOutcomeUnknown was last
-// reviewed against. Change it only after that review.
-const submitTransactionDigest = "f7913666274f69c3"
-
-// rustDigest is a short digest of a function body, ignoring comments (already
-// stripped), log statements and formatting.
-func rustDigest(body string) string {
-	h := sha256.Sum256([]byte(normaliseRust(dropLogStatements(body))))
-	return hex.EncodeToString(h[:])[:16]
-}
-
 // normaliseRust collapses every run of whitespace to one space.
 func normaliseRust(s string) string { return strings.Join(strings.Fields(s), " ") }
-
-// logMacroRE matches the start of a log statement.
-var logMacroRE = regexp.MustCompile(`\b(?:trace|debug|info|warn|error)!\s*\(`)
-
-// dropLogStatements removes the log macro invocations (and their semicolons)
-// from comment-free Rust code.
-func dropLogStatements(s string) string {
-	for {
-		loc := logMacroRE.FindStringIndex(s)
-		if loc == nil {
-			return s
-		}
-		end, err := rustClose(s, loc[1]-1)
-		if err != nil {
-			return s
-		}
-		rest := strings.TrimLeft(s[end+1:], " \t\r\n")
-		rest = strings.TrimPrefix(rest, ";")
-		s = s[:loc[0]] + rest
-	}
-}
 
 // rustFnBody returns the body, without its braces, of the one function in
 // comment-free Rust code whose declaration starts with sig, which must end
@@ -352,16 +359,60 @@ func rustFnBody(src, sig string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	open := strings.IndexByte(src[end:], '{')
-	if open < 0 {
-		return "", fmt.Errorf("%q has no body", sig)
+	open, err := rustBodyStart(src, end+1)
+	if err != nil {
+		return "", fmt.Errorf("%q: %w", sig, err)
 	}
-	open += end
 	end, err = rustClose(src, open)
 	if err != nil {
 		return "", err
 	}
 	return src[open+1 : end], nil
+}
+
+// rustBodyStart returns the index of the brace opening the body of the item
+// whose header continues at src[from:]. A brace inside brackets (an array
+// length, [u8; { N }]) or inside generics (a const argument, Bytes<{ N }>)
+// belongs to the header.
+func rustBodyStart(src string, from int) (int, error) {
+	depth, angles := 0, 0
+	for i := from; i < len(src); i++ {
+		if end, ok := rustLiteralEnd(src, i); ok {
+			if end < 0 {
+				return -1, fmt.Errorf("unterminated literal at offset %d", i)
+			}
+			i = end - 1
+			continue
+		}
+		switch src[i] {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			depth--
+		case '<':
+			if depth == 0 {
+				angles++
+			}
+		case '>':
+			if depth == 0 && src[i-1] != '-' && src[i-1] != '=' {
+				angles--
+			}
+		case '{':
+			if depth == 0 && angles <= 0 {
+				return i, nil
+			}
+			end, err := rustClose(src, i)
+			if err != nil {
+				return -1, err
+			}
+			i = end
+		case ';':
+			if depth == 0 {
+				return -1, errors.New("no body")
+			}
+		}
+	}
+	return -1, errors.New("no body")
 }
 
 var (
@@ -653,9 +704,8 @@ func TestDispatchTable(t *testing.T) {
 	}
 }
 
-// TestRustFnBody checks the function body rustDigest hashes is found whole,
-// whatever its literals and comments hold, and that log statements and
-// formatting do not change the digest while code does.
+// TestRustFnBody checks that rustFnBody finds a function's body whole,
+// whatever its literals, comments and signature hold.
 func TestRustFnBody(t *testing.T) {
 	const fn = `impl X {
     pub async fn submit_transaction(&self, value: JsonRpcExtractor) -> JrpcResult {
@@ -675,20 +725,28 @@ func TestRustFnBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `let s = "}{ // not a comment"; let c = '}'; let r = r#"{"#; self.mempool.submit_transaction(t).await.map_err(|e| JsonRpcErrorReason::InternalError)?; Ok(x)`
-	if got := normaliseRust(dropLogStatements(body)); got != want {
+	want := `let s = "}{ // not a comment"; let c = '}'; let r = r#"{"#; debug!(target: LOG_TARGET, "Transaction {} ({})", tx_id, f(1)); self.mempool.submit_transaction(t).await.map_err(|e| JsonRpcErrorReason::InternalError)?; Ok(x)`
+	if got := normaliseRust(body); got != want {
 		t.Errorf("body = %q, want %q", got, want)
 	}
-	reformatted := strings.ReplaceAll(strings.ReplaceAll(fn, "        ", "\t"), `"Transaction {} ({})"`, `"Tx {}"`)
-	src2, _ := stripRustComments(reformatted)
-	body2, _ := rustFnBody(src2, "pub async fn submit_transaction(")
-	if rustDigest(body2) != rustDigest(body) {
-		t.Error("formatting or a log statement changed the digest")
+	// R2-DRIFT-10: a brace in the return type (a const generic argument, an
+	// array length) does not stand in for the body.
+	for name, ret := range map[string]string{
+		"const argument": "Result<Bytes<{ LEN }>, E>",
+		"comparison":     "Small<{ N < 3 }>",
+		"array length":   "[u8; { 2 * 16 }]",
+	} {
+		src, err := stripRustComments(strings.Replace(fn, "-> JrpcResult {", "-> "+ret+" {", 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := rustFnBody(src, "pub async fn submit_transaction(")
+		if err != nil || normaliseRust(got) != want {
+			t.Errorf("%s: body = %q, %v", name, got, err)
+		}
 	}
-	changed, _ := stripRustComments(strings.Replace(fn, "InternalError", "InvalidRequest", 1))
-	body3, _ := rustFnBody(changed, "pub async fn submit_transaction(")
-	if rustDigest(body3) == rustDigest(body) {
-		t.Error("a changed error reason kept the digest")
+	if _, err := rustFnBody("fn submit_transaction(x: u8) -> u8;", "fn submit_transaction("); err == nil {
+		t.Error("a declaration without a body was read")
 	}
 }
 

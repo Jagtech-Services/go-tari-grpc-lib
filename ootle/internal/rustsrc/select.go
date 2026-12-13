@@ -22,19 +22,56 @@ type block struct {
 	// removed; "" for an inherent impl) and type (likewise).
 	trait, self string
 	// test reports that the block is compiled only for tests: its header
-	// carries #[cfg(test)], or an enclosing block's does.
+	// carries a test-only cfg (see TestOnlyCfg), or an enclosing block's
+	// does.
 	test bool
 }
 
-var cfgTestRE = regexp.MustCompile(`#\[\s*cfg\s*\(\s*test\s*\)\s*\]`)
+// cfgAttrRE matches a cfg attribute, capturing its predicate.
+var cfgAttrRE = regexp.MustCompile(`^#\s*\[\s*cfg\s*\(([\s\S]*)\)\s*\]$`)
+
+// TestOnlyCfg reports whether attr (an outer attribute, #[...]) is a cfg
+// whose predicate holds only when compiling tests: #[cfg(test)], or
+// #[cfg(all(...))] with such a predicate among its arguments, as in
+// #[cfg(all(test, feature = "x"))]. #[cfg(any(test, ...))] and
+// #[cfg(not(test))] also hold outside tests, so they are not test-only.
+func TestOnlyCfg(attr string) bool {
+	m := cfgAttrRE.FindStringSubmatch(strings.TrimSpace(attr))
+	return m != nil && testOnlyPredicate(m[1])
+}
+
+func testOnlyPredicate(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "test" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(p, "all")
+	if rest = strings.TrimSpace(rest); !ok || !strings.HasPrefix(rest, "(") || !strings.HasSuffix(rest, ")") {
+		return false
+	}
+	if end, err := matchClose(rest, 0); err != nil || end != len(rest)-1 {
+		return false
+	}
+	for _, arg := range splitTop(rest[1 : len(rest)-1]) {
+		if testOnlyPredicate(arg) {
+			return true
+		}
+	}
+	return false
+}
 
 // scanBlocks returns every brace-delimited block of the comment-free source
 // src, in order of their opening brace. It is tolerant like the rest of the
 // scanner: a stray '}' is ignored and a block left open ends with the source.
+//
+// Braces inside brackets (a closure in call arguments, an array length
+// [u8; { N }]) and inside the generics of an item's header (a const argument,
+// fn f() -> Bytes<{ N }> { ... }) do not open a block: they are part of the
+// expression or header around them, so the item's block is its body.
 func scanBlocks(src string) ([]block, error) {
 	var out []block
 	var stack []int    // indexes into out of the open blocks
-	parens := []int{0} // bracket depth inside each open block
+	parens := []int{0} // bracket depth (braces in brackets included) inside each open block
 	boundary := -1     // the last ';', '{' or '}' outside brackets
 	for i := 0; i < len(src); i++ {
 		if end, ok, err := literalEnd(src, i); err != nil {
@@ -56,8 +93,19 @@ func scanBlocks(src string) ([]block, error) {
 				boundary = i
 			}
 		case '{':
+			if parens[top] > 0 {
+				parens[top]++
+				continue
+			}
 			b := block{start: boundary + 1, open: i}
 			classify(&b, src[boundary+1:i])
+			switch b.kind {
+			case "fn", "impl", "trait", "struct", "enum", "union":
+				if openGenerics(src[boundary+1 : i]) {
+					parens[top]++
+					continue
+				}
+			}
 			if len(stack) > 0 && out[stack[len(stack)-1]].test {
 				b.test = true
 			}
@@ -66,6 +114,10 @@ func scanBlocks(src string) ([]block, error) {
 			parens = append(parens, 0)
 			boundary = i
 		case '}':
+			if parens[top] > 0 {
+				parens[top]--
+				continue
+			}
 			if len(stack) == 0 {
 				continue
 			}
@@ -79,6 +131,33 @@ func scanBlocks(src string) ([]block, error) {
 		out[i].close = len(src) - 1
 	}
 	return out, nil
+}
+
+// openGenerics reports whether an item header ends inside generics: it has
+// more '<' than '>' outside literals and brackets, "->" and "=>" aside.
+func openGenerics(header string) bool {
+	depth, angles := 0, 0
+	for i := 0; i < len(header); i++ {
+		if end, ok, err := literalEnd(header, i); err == nil && ok {
+			i = end - 1
+			continue
+		}
+		switch c := header[i]; c {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case '<':
+			if depth == 0 {
+				angles++
+			}
+		case '>':
+			if depth == 0 && (i == 0 || (header[i-1] != '-' && header[i-1] != '=')) {
+				angles--
+			}
+		}
+	}
+	return angles > 0
 }
 
 var (
@@ -102,7 +181,7 @@ func classify(b *block, header string) {
 		attrs = append(attrs, more...)
 	}
 	for _, a := range attrs {
-		if cfgTestRE.MatchString(a) {
+		if TestOnlyCfg(a) {
 			b.test = true
 		}
 	}

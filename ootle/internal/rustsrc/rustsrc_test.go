@@ -191,11 +191,67 @@ func TestFingerprintIgnoresCommentsAndFormatting(t *testing.T) {
 	if fp(a) != fp(b) {
 		t.Error("comments or formatting changed the fingerprint")
 	}
+	// R2-DRIFT-8: rustfmt's re-wrapping, with the trailing commas it adds,
+	// does not change it either.
+	wrapped := "#[cfg_attr(\n    feature = \"ts\",\n    derive(ts_rs::TS),\n    ts(export, export_to = \"x/\"),\n)]\n#[serde(default)]\npub struct A {\n    pub x: u8,\n    pub y: Option<u8>,\n}"
+	oneLine := `#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "x/"))] #[serde(default)] pub struct A { pub x: u8, pub y: Option<u8> }`
+	if fp(wrapped) != fp(oneLine) {
+		t.Error("re-wrapping changed the fingerprint")
+	}
+	tuple := func(body string) string { return "#[derive(Serialize)]\npub struct A(" + body + ");" }
+	if fp(tuple("\n    pub u8,\n    pub u16,\n")) != fp(tuple("pub u8, pub u16")) {
+		t.Error("re-wrapping a tuple struct changed the fingerprint")
+	}
 	if fp(a) == fp(c) {
 		t.Error("a field type change kept the fingerprint")
 	}
 	if fp(a) == fp(d) {
 		t.Error("an attribute change kept the fingerprint")
+	}
+}
+
+// TestNormalize (R2-DRIFT-8): rustfmt's re-indenting, re-wrapping and
+// trailing commas do not change the normalised code; a change to literals,
+// to tokens or to a one-element tuple does.
+func TestNormalize(t *testing.T) {
+	for _, tc := range []struct{ a, b string }{
+		{"hex::decode(&*hex).map_err(|e| D::Error::custom(e))?", "hex::decode(&*hex)\n            .map_err(|e| D::Error::custom(e))?"},
+		{"foo(a, b)", "foo(\n    a,\n    b,\n)"},
+		{"vec![a, b]", "vec![\n    a,\n    b,\n]"},
+		{"S { a: 1, b: 2 }", "S {\n    a: 1,\n    b: 2,\n}"},
+		{"match x { A => 1, B => 2 }", "match x {\n    A => 1,\n    B => 2,\n}"},
+		{"f(HashMap<K, V>, x)", "f(\n    HashMap<K, V>,\n    x,\n)"},
+		{"pub fn f<'a>(x: &'a T) -> Vec<Vec<u8>> {}", "pub fn f<'a>(\n    x: &'a T,\n) -> Vec<Vec<u8>> {}"},
+		{"a && b", "a &&\n    b"},
+		{"Ok(Some(x))", "Ok(Some(\n    x,\n))"},
+		{"m!(x)", "m!(\n    x,\n)"},
+		{"pub struct A(pub u8);", "pub struct A(\n    pub u8,\n);"},
+	} {
+		if Normalize(tc.a) != Normalize(tc.b) {
+			t.Errorf("%q and %q normalise differently: %q, %q", tc.a, tc.b, Normalize(tc.a), Normalize(tc.b))
+		}
+	}
+	for _, tc := range []struct{ a, b string }{
+		{`write!(f, "{} {}", a, b)`, `write!(f, "{}{}", a, b)`},
+		{`s.serialize_str("a b")`, `s.serialize_str("a  b")`},
+		{"type P = (u8,);", "type P = (u8);"},
+		{"return (x,);", "return (x);"},
+		{"x => (y,),", "x => (y),"},
+		{"-> (u8,) {}", "-> (u8) {}"},
+		{"a > (b,)", "a > (b)"},
+		{"let (a,) = t;", "let (a) = t;"},
+		{"(HashMap<K, V>,)", "(HashMap<K, V>)"},
+		{"(<T as X<A, B>>::Y,)", "(<T as X<A, B>>::Y)"},
+		{"(HashMap<Box<dyn Fn() -> <T as X>::Y>, V>,)", "(HashMap<Box<dyn Fn() -> <T as X>::Y>, V>)"},
+		{"(a < b, c,)", "(a < b, c)"},
+		{"a & &b", "a && b"},
+		{"x as u8", "xas u8"},
+		{"foo r\"x\"", "foo r \"x\""},
+		{"Vec<u8>", "Vec<u16>"},
+	} {
+		if Normalize(tc.a) == Normalize(tc.b) {
+			t.Errorf("%q and %q both normalise to %q", tc.a, tc.b, Normalize(tc.a))
+		}
 	}
 }
 
@@ -528,6 +584,119 @@ func TestSelect(t *testing.T) {
 	}
 	if sel(strings.Replace(selectSample, "s.serialize_str(&self.to_string())", "s.serialize_str(&format!(\"{:#x}\", self.0))", 1), "impl:Serialize:Amount") == sel(selectSample, "impl:Serialize:Amount") {
 		t.Error("a changed Serialize impl kept its text")
+	}
+}
+
+// TestSelectBracesInHeaders (R2-DRIFT-10): a brace in an item's header (a
+// const generic argument, an array length) or inside brackets in a body (a
+// closure in call arguments) does not cut the selection short, so a change to
+// the body after it is seen.
+func TestSelectBracesInHeaders(t *testing.T) {
+	const src = `
+pub fn deserialize<'de, D>(d: D) -> Result<MaxBytes<{ LEN }>, D::Error> where D: Deserializer<'de> {
+    let v = Vec::<u8>::deserialize(d)?;
+    BODY_A
+}
+
+impl<'de> Deserialize<'de> for Blobs<{ MAX }> {
+    fn deserialize<D>(d: D) -> Result<Self, D::Error> { BODY_B }
+}
+
+fn arr() -> [u8; { 2 * 16 }] {
+    run(|x| { let y = x; y }, [0u8; { 4 }]);
+    BODY_C
+}
+
+impl Display for Small<{ N < 3 }> {
+    fn fmt(&self) { BODY_D }
+}
+
+fn after() { BODY_E }
+`
+	f, err := Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sel, want := range map[string][]string{
+		"fn:deserialize":         {"pub fn deserialize<'de, D>(d: D) -> Result<MaxBytes<{ LEN }>, D::Error> where D: Deserializer<'de> { let v = Vec::<u8>::deserialize(d)?; BODY_A }", "fn deserialize<D>(d: D) -> Result<Self, D::Error> { BODY_B }"},
+		"impl:Deserialize:Blobs": {"impl<'de> Deserialize<'de> for Blobs<{ MAX }> { fn deserialize<D>(d: D) -> Result<Self, D::Error> { BODY_B } }"},
+		"fn:arr":                 {"fn arr() -> [u8; { 2 * 16 }] { run(|x| { let y = x; y }, [0u8; { 4 }]); BODY_C }"},
+		"impl:Display:Small":     {"impl Display for Small<{ N < 3 }> { fn fmt(&self) { BODY_D } }"},
+		"fn:fmt":                 {"fn fmt(&self) { BODY_D }"},
+		"fn:after":               {"fn after() { BODY_E }"},
+	} {
+		got, err := f.Select(sel)
+		if err != nil {
+			t.Errorf("%s: %v", sel, err)
+			continue
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %q\nwant %q", sel, got, want)
+		}
+	}
+	// No block starts at a brace inside a header or brackets.
+	for _, b := range f.blocks {
+		if b.kind == "" && b.name == "" && strings.TrimSpace(f.clean[b.start:b.open]) != "" {
+			t.Errorf("a block opened inside a header or brackets: %q", f.clean[b.start:b.close+1])
+		}
+	}
+}
+
+// TestTestOnlyCfg (R2-DRIFT-11): a cfg that requires test is test-only,
+// wherever test sits in an all(...); one that also holds outside tests is not.
+func TestTestOnlyCfg(t *testing.T) {
+	for attr, want := range map[string]bool{
+		`#[cfg(test)]`:                            true,
+		`#[ cfg ( test ) ]`:                       true,
+		`#[cfg(all(test, feature = "x"))]`:        true,
+		`#[cfg(all(feature = "x", test))]`:        true,
+		`#[cfg(all(unix, all(test, debug)))]`:     true,
+		`#[cfg(any(test, feature = "fixtures"))]`: false,
+		`#[cfg(not(test))]`:                       false,
+		`#[cfg(all(not(test), feature = "x"))]`:   false,
+		`#[cfg(feature = "test")]`:                false,
+		`#[cfg(all(feature = "test"))]`:           false,
+		`#[cfg(tests)]`:                           false,
+		`#[cfg_attr(test, derive(Debug))]`:        false,
+		`#[test]`:                                 false,
+	} {
+		if got := TestOnlyCfg(attr); got != want {
+			t.Errorf("TestOnlyCfg(%s) = %v, want %v", attr, got, want)
+		}
+	}
+
+	// Code under such a cfg is left out of selections and definitions.
+	const src = `
+pub struct Amount(u64);
+pub fn helper() -> u8 { 1 }
+
+#[cfg(all(test, feature = "x"))]
+mod tests {
+    pub struct Amount(u8);
+    pub fn helper() -> u8 { 2 }
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+pub fn fixture() -> u8 { 3 }
+`
+	f, err := Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(f.Definitions("Amount")); got != 1 {
+		t.Errorf("Definitions(Amount) = %d, want 1", got)
+	}
+	if got, err := f.Select("fn:helper"); err != nil || len(got) != 1 || got[0] != "pub fn helper() -> u8 { 1 }" {
+		t.Errorf("fn:helper = %q, %v", got, err)
+	}
+	if got, err := f.Select("mod:tests"); err == nil {
+		t.Errorf("mod:tests = %q, want an error", got)
+	}
+	if got, err := f.Select("fn:fixture"); err != nil || len(got) != 1 {
+		t.Errorf("fn:fixture (any(test, ...) is compiled outside tests) = %q, %v", got, err)
+	}
+	if whole, err := f.Select("file:*"); err != nil || strings.Contains(whole[0], "{ 2 }") {
+		t.Errorf("file:* = %q, %v", whole, err)
 	}
 }
 

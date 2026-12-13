@@ -21,7 +21,9 @@
 #
 # Every test that needs the checkout must be a TestUpstreamDrift* test or be
 # called from one: ootle/internal/drift's TestUpstreamTestsRunInDriftScript
-# checks that against the -run pattern below.
+# checks that against the -run pattern below. Every package with a
+# testdata/upstream-fingerprints.txt must run its own TestUpstreamDrift; this
+# script fails (exit 2) when one did not.
 #
 # Run it against each new tari-ootle release BEFORE upgrading the daemons a
 # payment system talks to. A clean run means the wire formats this library
@@ -101,19 +103,40 @@ set -e
 # Each package's results end with its "ok <package>" or "FAIL <package>" line;
 # packages without a drift test ("[no tests to run]") are left out.
 grep -vE '^(=== (RUN|PAUSE|CONT)|\?|PASS$|testing: warning: no tests to run)|\[no tests to run\]$' "$LOG" || true
-RAN="$(grep -cE '^--- (PASS|FAIL): TestUpstreamDrift' "$LOG" || true)"
+# The packages whose own TestUpstreamDrift ran: its result line (exactly that
+# name, not another TestUpstreamDrift* test) comes before the package's "ok" or
+# "FAIL" line.
+MODULE="$(awk '$1 == "module" { print $2; exit }' go.mod)"
+RAN_PKGS="$(awk '
+  /^--- (PASS|FAIL): TestUpstreamDrift \(/ { ran = 1; next }
+  /^(ok|FAIL)[ \t]+[^ \t]/ { if (ran) print $2; ran = 0 }
+' "$LOG")"
 SKIPPED="$(grep -cE '^--- SKIP: TestUpstreamDrift' "$LOG" || true)"
 BROKEN="$(grep -cE '\[(setup|build) failed\]' "$LOG" || true)"
 rm -f "$LOG"
-# Every package that records fingerprints must have run its drift test.
-EXPECTED="$(find ootle -path '*/testdata/upstream-fingerprints.txt' | wc -l | tr -d ' ')"
 if [ "$BROKEN" -gt 0 ]; then
   echo "error: this library does not build; fix that before checking for drift" >&2
   exit 2
 fi
-if [ "$STATUS" -eq 0 ] && { [ "$RAN" -lt "$EXPECTED" ] || [ "$RAN" -eq 0 ] || [ "$SKIPPED" -gt 0 ]; }; then
-  echo "error: $RAN drift tests ran and $SKIPPED skipped, but $EXPECTED packages record fingerprints; not everything was compared" >&2
-  exit 2
+# Every package that records fingerprints must have run its own drift test.
+EXPECTED=0
+MISSING=""
+for f in $(find ootle -path '*/testdata/upstream-fingerprints.txt' | sort); do
+  EXPECTED=$((EXPECTED + 1))
+  dir="${f%/testdata/upstream-fingerprints.txt}"
+  if ! printf '%s\n' "$RAN_PKGS" | grep -qxF "$MODULE/$dir"; then
+    MISSING="$MISSING $dir"
+  fi
+done
+if [ "$STATUS" -eq 0 ]; then
+  if [ "$EXPECTED" -eq 0 ]; then
+    echo "error: no package under ootle/ records fingerprints; nothing was compared" >&2
+    exit 2
+  fi
+  if [ -n "$MISSING" ] || [ "$SKIPPED" -gt 0 ]; then
+    echo "error: not everything was compared: TestUpstreamDrift did not run in:${MISSING:- (none)}; $SKIPPED drift tests skipped" >&2
+    exit 2
+  fi
 fi
 
 if [ "${OOTLE_DRIFT_UPDATE:-}" = "1" ]; then

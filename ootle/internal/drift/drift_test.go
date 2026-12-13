@@ -3,6 +3,7 @@ package drift
 import (
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"os"
@@ -412,9 +413,10 @@ func TestCheckPackageDeps(t *testing.T) {
 	deps := []Dep{
 		{Ref: Ref{Path: "serde.rs", Name: "impl:Serialize:Amount"}, Covers: []string{"Amount"}},
 		{Ref: Ref{Path: "helpers.rs", Name: "mod:fixed_hex"}, Covers: []string{"crate::serde_helpers::fixed_hex"}},
-		{Ref: Ref{Path: "Cargo.lock", Name: "crate:time"}},
+		{Ref: Ref{Path: "Cargo.lock", Name: "crate:time"}, Review: "parseDateTime"},
 	}
-	if errs := check(deps...); len(errs) != 3 || !strings.Contains(strings.Join(errs, "\n"), "has no recorded fingerprint") {
+	if errs := check(deps...); len(errs) != 3 || !strings.Contains(strings.Join(errs, "\n"), "has no recorded fingerprint") ||
+		!strings.Contains(strings.Join(errs, "\n"), "Cargo.lock#crate:time (a dependency) has no recorded fingerprint; review parseDateTime against it, then run with") {
 		t.Fatalf("deps before recording: %q, want 3 missing fingerprints", errs)
 	}
 	record(deps...)
@@ -432,7 +434,7 @@ func TestCheckPackageDeps(t *testing.T) {
 	for _, tc := range []struct{ file, old, new, want string }{
 		{"serde.rs", "s.serialize_str(&self.to_string())", "s.serialize_str(&format!(\"{:#x}\", self.0))", "serde.rs#impl:Serialize:Amount (a dependency covering Amount) changed upstream"},
 		{"helpers.rs", "bytes_to_hex()", "bytes_to_base64()", "helpers.rs#mod:fixed_hex (a dependency covering crate::serde_helpers::fixed_hex) changed upstream"},
-		{"Cargo.lock", "version = \"0.3.47\"", "version = \"0.4.0\"", "Cargo.lock#crate:time (a dependency) changed upstream"},
+		{"Cargo.lock", "version = \"0.3.47\"", "version = \"0.4.0\"", "Cargo.lock#crate:time (a dependency) changed upstream since it was last reviewed; review parseDateTime against it, then run with"},
 		{"hash.rs", "(Shard, StateVersion)", "(Shard, StateVersion, Epoch)", "hash.rs#Pair (mirrored by Pair) changed upstream"},
 		{"serde.rs", "impl Serialize for Amount", "impl Serialize for Other", "serde.rs#impl:Serialize:Amount (a dependency covering Amount): serde.rs: nothing matches"},
 	} {
@@ -444,9 +446,96 @@ func TestCheckPackageDeps(t *testing.T) {
 		write(tc.file, files[tc.file])
 	}
 
+	// R2-DRIFT-8: re-wrapping a dependency (as rustfmt does) is not a change.
+	write("serde.rs", strings.Replace(files["serde.rs"], "s.serialize_str(&self.to_string())", "s\n            .serialize_str(\n                &self.to_string(),\n            )", 1))
+	if errs := check(deps...); len(errs) != 0 {
+		t.Errorf("a re-wrapped dependency was reported: %q", errs)
+	}
+	write("serde.rs", files["serde.rs"])
+
 	// A dependency no longer listed is a stale record.
 	if errs := check(deps[:2]...); len(errs) != 1 || !strings.Contains(errs[0], "Cargo.lock#crate:time has a recorded fingerprint but no Go type mirrors it and no Dep lists it") {
 		t.Errorf("dropped dep: %q", errs)
+	}
+}
+
+// TestCheckPackageUncovered (R2-DOC-5): the serde code a type's JSON form
+// depends on outside its definition must be covered by a Dep also when it is
+// reached through a Dep that names a type or through a flattened field, and a
+// malformed Dep is refused.
+func TestCheckPackageUncovered(t *testing.T) {
+	const goSrc = "package sample\n\n// Outer flattens Base.\n//\n// Upstream: types.rs#Outer\n" +
+		"type Outer struct {\n\tKey string `json:\"key\"`\n\tID  string `json:\"id\"`\n}\n"
+	const rust = `#[derive(Serialize)]
+pub struct Outer {
+    pub key: Hash32,
+    #[serde(flatten)]
+    pub base: Base,
+}
+
+#[derive(Serialize)]
+pub struct Base {
+    #[serde(with = "crate::hex")]
+    pub id: Vec<u8>,
+}
+`
+	const hash = "#[derive(Serialize, Deserialize)]\npub struct Hash32(#[serde(with = \"crate::serde_helpers::fixed_hex\")] [u8; 32]);\n"
+	pkgDir, srcDir := t.TempDir(), t.TempDir()
+	for dir, files := range map[string]map[string]string{
+		pkgDir: {"sample.go": goSrc},
+		srcDir: {"types.rs": rust, "hash.rs": hash, "helpers.rs": "pub mod fixed_hex {}\npub mod hex {}\n"},
+	} {
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	check := func(deps ...Dep) string {
+		t.Helper()
+		ft := &fakeT{TB: t}
+		CheckPackage(ft, srcDir, pkgDir, deps...)
+		return strings.Join(ft.errors, "\n")
+	}
+	hashDep := Dep{Ref: Ref{Path: "hash.rs", Name: "Hash32"}}
+	hexDep := Dep{Ref: Ref{Path: "helpers.rs", Name: "mod:hex"}, Covers: []string{"crate::hex"}}
+	fixedHexDep := Dep{Ref: Ref{Path: "helpers.rs", Name: "mod:fixed_hex"}, Covers: []string{"crate::serde_helpers::fixed_hex"}}
+
+	errs := check(hashDep)
+	for _, want := range []string{
+		// A Dep that names a type: its own serde helper.
+		`hash.rs#Hash32 (a dependency) hands serde to with = "crate::serde_helpers::fixed_hex"`,
+		// A flattened type's serde helper.
+		`types.rs#Base (mirrored by Outer) hands serde to with = "crate::hex"`,
+	} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("errors lack %q:\n%s", want, errs)
+		}
+	}
+	if errs := check(hashDep, hexDep, fixedHexDep); strings.Contains(errs, "hands serde to") {
+		t.Errorf("covered helpers still reported:\n%s", errs)
+	}
+
+	for _, bad := range []Dep{
+		{Ref: Ref{Path: "", Name: "Hash32"}},
+		{Ref: Ref{Path: "hash.rs", Name: ""}},
+		{Ref: Ref{Path: "hash.rs", Name: "fn:a#b"}},
+		{Ref: Ref{Path: "hash.rs", Name: "fn:a b"}},
+		{Ref: Ref{Path: "hash rs", Name: "Hash32"}},
+	} {
+		for name, run := range map[string]func(tb testing.TB){
+			"CheckPackage":         func(tb testing.TB) { CheckPackage(tb, srcDir, pkgDir, bad) },
+			"CheckFingerprintFile": func(tb testing.TB) { CheckFingerprintFile(tb, pkgDir, bad) },
+		} {
+			func() {
+				defer func() {
+					if r := recover(); r == nil || !strings.Contains(fmt.Sprint(r), "malformed Dep") {
+						t.Errorf("%s accepted the malformed Dep %q (%v)", name, bad.Ref, r)
+					}
+				}()
+				run(&fakeT{TB: t})
+			}()
+		}
 	}
 }
 
@@ -486,8 +575,7 @@ func upstreamTestsNotRun(t *testing.T, root string, run *regexp.Regexp, needing 
 		if err != nil || !d.IsDir() {
 			return err
 		}
-		fset := token.NewFileSet()
-		pkgs, err := parser.ParseDir(fset, dir, func(fi os.FileInfo) bool { return strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+		pkgs, err := parseTestFiles(dir)
 		if err != nil {
 			return err
 		}
@@ -537,6 +625,29 @@ func upstreamTestsNotRun(t *testing.T, root string, run *regexp.Regexp, needing 
 	}
 	sort.Strings(missed)
 	return missed
+}
+
+// parseTestFiles parses the _test.go files of dir that a plain `go test`
+// compiles: a file excluded by a build constraint (//go:build sometag) or a
+// GOOS/GOARCH suffix never runs in scripts/check-ootle-drift.sh, so its tests
+// neither need nor reach anything there.
+func parseTestFiles(dir string) (map[string]*ast.Package, error) {
+	fset := token.NewFileSet()
+	var matchErr error
+	pkgs, err := parser.ParseDir(fset, dir, func(fi os.FileInfo) bool {
+		if !strings.HasSuffix(fi.Name(), "_test.go") {
+			return false
+		}
+		ok, err := build.Default.MatchFile(dir, fi.Name())
+		if err != nil && matchErr == nil {
+			matchErr = err
+		}
+		return ok
+	}, 0)
+	if err == nil {
+		err = matchErr
+	}
+	return pkgs, err
 }
 
 // needsUpstream reports whether a function calls drift.Source or reads
