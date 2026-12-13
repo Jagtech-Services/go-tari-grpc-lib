@@ -532,7 +532,10 @@ const (
 	// OutcomeCommit: the whole transaction was committed.
 	OutcomeCommit FinalizeOutcome = "Commit"
 	// OutcomeFeeIntentCommit: only the fee intent was committed; the main
-	// intent was rejected.
+	// intent was rejected. The fee intent may hold more than the fee: the
+	// wallet puts a whole merged stealth transfer there, payments included
+	// (see TransactionFinalized), so this does not prove that a payment was
+	// not made.
 	OutcomeFeeIntentCommit FinalizeOutcome = "FeeIntentCommit"
 )
 
@@ -586,8 +589,11 @@ const (
 // Commit is not proof that the transaction did what it asked. Upstream
 // decides Commit for TransactionResult::Accept and for
 // TransactionResult::AcceptFeeRejectRest alike (decision.rs, From<&
-// TransactionResult>): in the second, the main intent (a payment, say) was
-// rejected and only the fee was charged. The outcome is in the execution
+// TransactionResult>): in the second, the main intent was rejected and only
+// the fee intent was committed. That is the fee, and whatever else the fee
+// intent held: a merged stealth transfer's payments sit there, so a
+// fee-intent commit does not prove that a payment was not made either (see
+// TransactionFinalized). The outcome is in the execution
 // result's finalize.result (Accept against AcceptFeeRejectRest), in the
 // receipt, or in TransactionResultSummary.Outcome (OutcomeCommit against
 // OutcomeFeeIntentCommit). Upstream's own SDK reads it from the execution
@@ -611,8 +617,9 @@ func CommitDecision() Decision { return Decision{kind: decisionCommit} }
 func AbortDecision(reason AbortReason) Decision { return Decision{kind: decisionAbort, reason: reason} }
 
 // IsCommit reports whether the decision is Commit: the transaction was
-// committed, either whole or as a fee-only commit whose main intent was
-// rejected. It does not say which; see Decision.
+// committed, either whole or as a fee-intent commit whose main intent was
+// rejected (the fee intent may hold the payment: see TransactionFinalized).
+// It does not say which; see Decision.
 func (d Decision) IsCommit() bool { return d.kind == decisionCommit }
 
 // IsAbort reports whether the decision is Abort.

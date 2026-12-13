@@ -92,6 +92,8 @@ case err == nil:
 		return
 	}
 	// outcome.Kind tells Accepted from OnlyFeeAccepted, Rejected and InvalidTransaction.
+	// OnlyFeeAccepted does not prove that nothing was paid: the wallet puts a merged
+	// stealth transfer's payments in the fee intent, so read what it committed first.
 	// Rejected and InvalidTransaction are the wallet's record, not settled network
 	// outcomes: settle them before paying again. A Rejected transfer can still commit
 	// until the network's epoch is more than 3 epochs past its max_epoch;
@@ -118,8 +120,8 @@ default:
 
 Each client keeps one transaction state local to itself, and neither treats it as final:
 
-- **Indexer:** `Rejected` is only that indexer's local record. Only a `Finalized` Commit settles a submission, and only as far as its execution result says (a Commit can be fee-only). A `Finalized` Abort is final only once the network's epoch is more than 3 epochs past the transaction's `max_epoch`: up to `max_epoch` a resubmission is sequenced again, and a shard group that prepared it can still finalize it as COMMIT up to two epochs later, so until then a replacement must spend the same inputs. The indexer may also keep answering a cached Abort after a later attempt committed, so after that point confirm an Abort with a validator node.
-- **Validator node:** a `Commit` decision includes fee-only commits. An `Abort`, or no result, is not final until the network's epoch is more than 3 epochs past the transaction's `max_epoch`, and a node keeps answering an earlier attempt's Abort until its shard group sequences the new attempt. Use `GetTransactionResultResponse.Outcome()`.
+- **Indexer:** `Rejected` is only that indexer's local record. Only a `Finalized` Commit settles a submission, and only as far as its execution result says (a Commit can be a fee-intent commit, and the fee intent can hold the payment itself). A `Finalized` Abort is final only once the network's epoch is more than 3 epochs past the transaction's `max_epoch`: up to `max_epoch` a resubmission is sequenced again, and a shard group that prepared it can still finalize it as COMMIT up to two epochs later, so until then a replacement must spend the same inputs. The indexer may also keep answering a cached Abort after a later attempt committed, so after that point confirm an Abort with a validator node.
+- **Validator node:** a `Commit` decision includes fee-intent commits (`OnlyFeeAccepted`), whose fee intent can hold the payment. An `Abort`, or no result, is not final until the network's epoch is more than 3 epochs past the transaction's `max_epoch`, and a node keeps answering an earlier attempt's Abort until its shard group sequences the new attempt. Use `GetTransactionResultResponse.Outcome()`.
 
 ### Current limitations
 
@@ -165,7 +167,7 @@ A port that only renames calls can change behaviour, because these clients are s
 - `ootle.ParseAddress` does not trim whitespace. It also refuses keys that are not canonical, non-identity Ristretto points, so test fixtures built from patterned bytes (`0x01..0x20`) must be regenerated with real keys.
 - `ootle.SameResource` is false when either side is not a valid resource address. There is no textual fallback.
 - `Address.Network()` returns `ootle.Network`, not a string. walletd's unauthorized error is code `401`.
-- Burnt, Invalid and Spent outputs, and outputs whose status the package does not know, are never creditable (`UTXO.CreditProblem`). An output the wallet marks Invalid can carry the payer's own key with the right value and memo. A transaction status is decided from status and result together (`Outcome`), so a fee-only commit is not a success.
+- Burnt, Invalid and Spent outputs, and outputs whose status the package does not know, are never creditable (`UTXO.CreditProblem`). An output the wallet marks Invalid can carry the payer's own key with the right value and memo. A transaction status is decided from status and result together (`Outcome`), so a fee-intent commit (`OnlyFeeAccepted`) is not a success, nor proof that nothing was paid: walletd puts a merged native-XTR stealth transfer, payments included, in the fee intent.
 - walletd appends `/json_rpc` only to a URL with no path. Behind a path-prefixed proxy, pass the full `.../json_rpc` URL.
 
 See the "Migrating from a hand-written client" section of `go doc ./ootle/walletd` for the rest.

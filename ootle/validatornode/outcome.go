@@ -19,9 +19,15 @@ const (
 	// Accept).
 	OutcomeAccepted OutcomeKind = "Accepted"
 	// OutcomeOnlyFeeAccepted: only the fee intent was committed (upstream
-	// AcceptFeeRejectRest). The fee was charged; the main instructions, a
-	// transfer for example, were rejected and had no effect. Outcome.Reason
-	// says why. The node's FinalDecision for it is Commit.
+	// AcceptFeeRejectRest). The fee was charged; the main intent was
+	// rejected and had no effect. Outcome.Reason says why. The node's
+	// FinalDecision for it is Commit. The fee intent may hold more than the
+	// fee, so this does not prove that a payment was not made: the wallet
+	// puts a whole merged stealth transfer there, payments included, and
+	// leaves the main intent empty (upstream
+	// crates/wallet/sdk/src/apis/stealth_transfer/api.rs,
+	// generate_merged_transfer_transaction). Read what the fee intent
+	// committed before treating a payment as not made.
 	OutcomeOnlyFeeAccepted OutcomeKind = "OnlyFeeAccepted"
 	// OutcomeRejected: the transaction was aborted and nothing of it was
 	// committed (upstream Reject). Outcome.Reason says why. This is not final
@@ -42,8 +48,8 @@ const (
 // (GetTransactionResultResponse.Outcome).
 type Outcome struct {
 	Kind OutcomeKind
-	// Reason is why the main instructions (OutcomeOnlyFeeAccepted) or the
-	// transaction (OutcomeRejected) were rejected: the upstream
+	// Reason is why the main intent (OutcomeOnlyFeeAccepted) or the
+	// transaction (OutcomeRejected) was rejected: the upstream
 	// RejectReason, externally tagged, passed through: a variant name such
 	// as "FeePaymentInMainIntent", or a single-member object such as
 	// {"ExecutionFailure":{"code":"TemplateError","message":"..."}}. Nil for

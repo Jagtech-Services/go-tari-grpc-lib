@@ -86,11 +86,12 @@ var ErrInvalidResponse = errors.New("validatornode: invalid response")
 // Settle it by looking the transaction up by id before building a new one:
 // GetTransactionResult on a node of a committee the transaction involves (or
 // the indexer), read through GetTransactionResultResponse.Outcome, since a
-// Commit decision includes a fee-only acceptance whose instructions had no
-// effect. CodeNotFound there means only that this node has no finalized
-// result yet. Neither it nor OutcomeRejected (an Abort) settles the submission
-// until the network's current epoch is more than 3 epochs past the
-// transaction's max_epoch (upstream's TRANSACTION_EXPIRY_GRACE_EPOCHS,
+// Commit decision includes a fee-intent acceptance whose main intent had no
+// effect (and whose fee intent may hold the payment: see
+// OutcomeOnlyFeeAccepted). CodeNotFound there means only that this node has
+// no finalized result yet. Neither it nor OutcomeRejected (an Abort) settles
+// the submission until the network's current epoch is more than 3 epochs past
+// the transaction's max_epoch (upstream's TRANSACTION_EXPIRY_GRACE_EPOCHS,
 // crates/wallet/sdk/src/apis/transaction.rs). Consensus sequences an aborted
 // id again when it is resubmitted, up to its max_epoch; a shard group that
 // prepared it by then waits an epoch longer for the others, so it can still
@@ -103,7 +104,9 @@ var ErrInvalidResponse = errors.New("validatornode: invalid response")
 // committed: confirm an Abort with a validator node. Until the transaction
 // has an accepted Outcome (OutcomeAccepted or OutcomeOnlyFeeAccepted) or the
 // network's epoch is more than 3 past its max_epoch, a replacement must spend
-// the same inputs.
+// the same inputs. OutcomeOnlyFeeAccepted settles the transaction, not the
+// payment: its fee intent may hold the payment (see OutcomeOnlyFeeAccepted),
+// so read what it committed before sending a replacement.
 //
 // Resending the same transaction cannot spend twice (its id does not change),
 // but its answer says nothing about the first submission: a node that has

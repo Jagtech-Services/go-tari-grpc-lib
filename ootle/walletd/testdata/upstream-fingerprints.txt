@@ -98,9 +98,13 @@ crates/template_lib_types/src/substates/utxo.rs#UtxoAddress 0c8990e0d4bdc297
 crates/template_lib_types/src/substates/utxo.rs#UtxoAddressContents 0811bfbd384ceda6
 crates/template_lib_types/src/substates/utxo.rs#UtxoId 9ea5dd0a454483fa
 crates/transaction/src/transaction_id.rs#TransactionId 9cb4af818a70dde6
+crates/transaction/src/v1/instruction.rs#fn:is_allowed_in_fee_intent 69b11e79876ac36c
 crates/transaction/src/v1/signature.rs#TransactionSignature fe231c188e935eaa
 crates/wallet/crypto/src/pay_to.rs#PayTo 9e41192dcb132ca6
 crates/wallet/sdk/src/apis/confidential_transfer.rs#UtxoInputSelection cc154315831d835f
+crates/wallet/sdk/src/apis/stealth_transfer/api.rs#fn:generate_merged_transfer_transaction ac36738d3e19b6bc
+crates/wallet/sdk/src/apis/stealth_transfer/api.rs#fn:generate_transfer_transaction f11f59632302241b
+crates/wallet/sdk/src/apis/stealth_transfer/api.rs#fn:merged_statement_fits_credit fe480e3abd95049e
 crates/wallet/sdk/src/apis/stealth_transfer/params.rs#BadgeUsage 3caba6bffb8137c3
 crates/wallet/sdk/src/apis/stealth_transfer/params.rs#PayFeeWithSwapParams bd0341c7ea0e910a
 crates/wallet/sdk/src/apis/stealth_transfer/params.rs#TransferFeeParams 43e277b02732ed0f

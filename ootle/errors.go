@@ -12,7 +12,10 @@ import "errors"
 // the outcome against that daemon; test for this one to cover all three.
 //
 // Never build a replacement transaction (new inputs, a new nonce) until the
-// first one is known to have failed: both could finalize and pay twice. An
+// first one is known to have failed: both could finalize and pay twice. A
+// commit of only the fee intent (OnlyFeeAccepted, AcceptFeeRejectRest) is
+// not such proof: the fee intent can hold the payment itself (the wallet
+// daemon puts a merged stealth transfer there), so read what it committed. An
 // aborted transaction, or one with no result, is known to have failed only
 // once the network's epoch is more than 3 epochs past its max_epoch
 // (upstream's TRANSACTION_EXPIRY_GRACE_EPOCHS): until its max_epoch,

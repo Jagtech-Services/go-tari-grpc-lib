@@ -97,9 +97,10 @@ func (c *Client) GetTransaction(ctx context.Context, id TransactionID) (*GetTran
 // has no finalized result for it: the transaction may still be pending, or
 // may not involve this node's shard group. It is not a rejection.
 //
-// A Commit FinalDecision includes a transaction of which only the fee was
-// committed while its main instructions were rejected; read the answer's
-// Outcome to know whether the instructions took effect.
+// A Commit FinalDecision includes a transaction of which only the fee intent
+// was committed while its main intent was rejected; read the answer's Outcome
+// to know which took effect, and remember that the fee intent may hold more
+// than the fee (see OutcomeOnlyFeeAccepted).
 func (c *Client) GetTransactionResult(ctx context.Context, id TransactionID) (*GetTransactionResultResponse, error) {
 	return callTyped[GetTransactionResultResponse](ctx, c, MethodGetTransactionResult, GetTransactionResultRequest{TransactionID: id})
 }

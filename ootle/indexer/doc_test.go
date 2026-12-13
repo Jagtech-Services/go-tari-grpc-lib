@@ -129,6 +129,22 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 			"finalize it as COMMIT up to two epochs past it",
 			"confirm an Abort with a\n// validator node (see ErrAmbiguousSubmit)",
 		}},
+		// A fee-intent commit does not prove that a payment was not made:
+		// the wallet merges a native-XTR stealth transfer into the fee
+		// intent, payments included, and leaves the main intent empty.
+		{"R3-FEE-INTENT", "TransactionFinalized", []string{
+			"that a payment happened, and a fee-intent commit is not proof that none",
+			"generate_merged_transfer_transaction). Read what was committed from the",
+		}},
+		{"R3-FEE-INTENT", "OutcomeFeeIntentCommit", []string{"(see TransactionFinalized), so this does not prove that a payment was"}},
+		{"R3-FEE-INTENT", "Decision", []string{"fee-intent commit does not prove that a payment was not made either (see"}},
+		{"R3-FEE-INTENT", "Decision.IsCommit", []string{"rejected (the fee intent may hold the payment: see TransactionFinalized)."}},
+		{"R3-FEE-INTENT", "Client.GetTransactionResult", []string{"as not made from a fee-intent commit, whose fee intent may hold the payment"}},
+		{"R3-FEE-INTENT", "ErrAmbiguousSubmit", []string{
+			"payment: the fee intent may hold the payment (see TransactionFinalized), so",
+			"read what it committed before sending a replacement.",
+		}},
+		{"R3-FEE-INTENT", "package", []string{"can hold the payment itself (the wallet daemon puts a merged stealth"}},
 		// A local-only 404 is a cache miss.
 		{"NODES-4", "Client.GetSubstate", []string{
 			"With req.LocalSearchOnly, IsNotFound means less",
@@ -181,6 +197,9 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		{"R2-NODES-2", "max_epoch passing"},
 		{"R2-NODES-2", "epoch is past the transaction's max_epoch"},
 		{"R2-NODES-2", "epoch is past its max_epoch"},
+		// A fee-intent commit can hold the payment.
+		{"R3-FEE-INTENT", "fee-only"},
+		{"R3-FEE-INTENT", "only the fee was charged"},
 	} {
 		for decl, text := range docs {
 			if strings.Contains(flat(text), flat(tc.phrase)) {

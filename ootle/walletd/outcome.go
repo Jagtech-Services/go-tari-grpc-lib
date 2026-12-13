@@ -35,8 +35,11 @@ const (
 	// not the network's, and not proof that the transaction cannot
 	// commit: see OutcomeInvalidTransaction.
 	StatusInvalidTransaction TransactionStatus = "InvalidTransaction"
-	// StatusOnlyFeeAccepted: only the fee instructions were committed: the
-	// fee was charged and the main instructions were rejected.
+	// StatusOnlyFeeAccepted: the fee intent was committed, so the fee was
+	// charged, and the main intent was rejected. The fee intent may hold
+	// more than the fee, a merged stealth transfer's payments for one, so
+	// this does not prove that a payment was not made: see
+	// OutcomeOnlyFeeAccepted.
 	StatusOnlyFeeAccepted TransactionStatus = "OnlyFeeAccepted"
 )
 
@@ -71,9 +74,25 @@ const (
 	OutcomePending OutcomeKind = "Pending"
 	// OutcomeAccepted: committed in full.
 	OutcomeAccepted OutcomeKind = "Accepted"
-	// OutcomeOnlyFeeAccepted: the fee was charged, the main instructions
-	// were rejected (Outcome.Reason says why) and nothing else was
-	// committed.
+	// OutcomeOnlyFeeAccepted: the fee intent was committed, so the fee was
+	// charged, and the main intent was rejected (Outcome.Reason says why).
+	//
+	// The fee intent may hold more than the fee, so this does not prove that
+	// a payment was not made. A fee intent may hold transfers and method
+	// calls (the network refuses only template publishing and changes to a
+	// component's template or rules there: upstream
+	// crates/transaction/src/v1/instruction.rs, is_allowed_in_fee_intent),
+	// and the wallet puts a whole stealth transfer there, payments
+	// included, and leaves the main intent empty, when it merges the
+	// transfer with its fee: a transfer of native XTR without a fee swap
+	// whose inputs and outputs fit the fee intent's free compute grace
+	// (upstream crates/wallet/sdk/src/apis/stealth_transfer/api.rs:
+	// merge_candidate, merged_statement_fits_credit and
+	// generate_merged_transfer_transaction). Whether a transfer is merged is
+	// decided after its inputs are selected, and no field of the request or
+	// the response says which shape was sent. Read what the fee intent
+	// committed (Result.Result.Diff) or the recipients' outputs before
+	// treating a payment as not made, and do not send it again until then.
 	OutcomeOnlyFeeAccepted OutcomeKind = "OnlyFeeAccepted"
 	// OutcomeRejected: consensus aborted the transaction and nothing was
 	// committed. The wallet's record of it is final, but the network's is
@@ -104,7 +123,8 @@ const (
 	//
 	// Before sending the payment again, settle it. Only two answers settle
 	// it: an indexer's Finalized Commit (it committed; its execution result
-	// says whether in full or only the fee), or the network's epoch being
+	// says whether in full or only its fee intent, which may hold the
+	// payment: see OutcomeOnlyFeeAccepted), or the network's epoch being
 	// more than 3 epochs past its max_epoch (a COMMIT can finalize up to two
 	// epochs past it) without it committing, checked with a validator node,
 	// not the indexer (which may answer a cached Abort). The account's balance and the status of the outputs the
@@ -134,8 +154,8 @@ type Outcome struct {
 	// whose transaction consensus then aborted (nothing of it was
 	// committed).
 	Result *FinalizeResult
-	// Reason is why the main instructions (OutcomeOnlyFeeAccepted) or the
-	// transaction (OutcomeRejected with a Reject result) were rejected; nil
+	// Reason is why the main intent (OutcomeOnlyFeeAccepted) or the
+	// transaction (OutcomeRejected with a Reject result) was rejected; nil
 	// otherwise, including a Rejected outcome without a Reject result,
 	// whose reason the daemon does not report.
 	Reason *RejectReason
@@ -177,7 +197,7 @@ const expiredReasonPrefix = "Expired:"
 // and OutcomeInvalidTransaction).
 func (o Outcome) IsFinal() bool { return o.Kind != OutcomePending && o.Kind != "" }
 
-// FailureReason returns why the transaction (or its main instructions) failed,
+// FailureReason returns why the transaction (or its main intent) failed,
 // as upstream's WalletTransaction::failure_reason_as_string does: the invalid
 // reason if any, otherwise the reject reason; "" if neither is known.
 func (o Outcome) FailureReason() string {

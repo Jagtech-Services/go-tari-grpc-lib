@@ -14,8 +14,10 @@
 // a transaction to the network. WaitTransactionOutcome (or
 // WaitTransactionResult and its Outcome method) then says what became of it,
 // deciding from the daemon's status and result together: Accepted,
-// OnlyFeeAccepted (the fee was charged, the main instructions rejected, with
-// the reason), Rejected, InvalidTransaction (with the reason
+// OnlyFeeAccepted (the fee intent committed and the main intent rejected, with
+// the reason; the fee intent can hold a whole merged stealth transfer, so it
+// does not prove that a payment was not made), Rejected, InvalidTransaction
+// (with the reason
 // transactions.get carries), or Pending. An InvalidTransaction, whatever its
 // reason, is the wallet giving up on the transaction, not proof that the
 // network refused it or charged no fee: the wallet derives it from its

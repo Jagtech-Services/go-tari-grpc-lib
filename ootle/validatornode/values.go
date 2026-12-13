@@ -257,9 +257,9 @@ type Decision struct {
 
 // IsCommit reports whether d is a commit decision. Upstream decides Commit
 // both for a transaction accepted in full and for one of which only the fee
-// intent was accepted (the fee was charged, the main instructions rejected),
-// so a commit does not mean the instructions took effect; see
-// GetTransactionResultResponse.Outcome.
+// intent was accepted (the fee was charged, the main intent rejected), so a
+// commit does not mean the main intent took effect; see
+// GetTransactionResultResponse.Outcome and OutcomeOnlyFeeAccepted.
 func (d Decision) IsCommit() bool { return d.Kind == DecisionCommit }
 
 // IsAbort reports whether d is an abort decision.

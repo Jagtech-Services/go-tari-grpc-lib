@@ -151,6 +151,15 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		{"PAY-3", "OutputSpent", []string{"does not show that this wallet spent it"}},
 		{"PAY-3", "UTXO.CreditProblem", []string{"Spent is refused too", "one first seen Spent or Invalid needs manual review", "do not call CreditProblem again to take the count back"}},
 		{"PAY-1", "package", []string{"Invalid, as an output whose spend key the payer chose is", "first seen Unspent with no problem"}},
+		// A fee-intent commit does not prove that a payment was not made:
+		// the wallet merges a native-XTR stealth transfer into the fee
+		// intent, payments included, and leaves the main intent empty.
+		{"R3-FEE-INTENT", "OutcomeOnlyFeeAccepted", []string{"this does not prove that a payment was not made", "is_allowed_in_fee_intent", "generate_merged_transfer_transaction", "decided after its inputs are selected", "no field of the request or the response says which shape was sent", "Result.Result.Diff", "do not send it again until then"}},
+		{"R3-FEE-INTENT", "StatusOnlyFeeAccepted", []string{"this does not prove that a payment was not made", "see OutcomeOnlyFeeAccepted"}},
+		{"R3-FEE-INTENT", "ResultAcceptFeeRejectRest", []string{"The fee intent may hold more than the fee", "see OutcomeOnlyFeeAccepted"}},
+		{"R3-FEE-INTENT", "TransactionResult.Diff", []string{"which may include payments"}},
+		{"R3-FEE-INTENT", "OutcomeInvalidTransaction", []string{"or only its fee intent, which may hold the payment: see OutcomeOnlyFeeAccepted"}},
+		{"R3-FEE-INTENT", "package", []string{"the fee intent can hold a whole merged stealth transfer, so it does not prove that a payment was not made"}},
 		// The balance is not a spendable or creditable figure.
 		{"PAY-4", "BalanceEntry", []string{"frozen outputs", "condition tree a payer may still satisfy", "neither a spendable nor a creditable figure"}},
 		{"PAY-4", "BalanceEntry.Total", []string{"It is not what the wallet can spend"}},
@@ -209,6 +218,11 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		{"PAY-1", "", "only the receiving account's key can spend it"},
 		{"PAY-1", "", "leaves it to the receiving account alone"},
 		{"R2-PAY-READOPT", "", "only the account's key could spend it"},
+		// A fee-intent commit can hold the payment, and the network allows
+		// most instructions, not any, in a fee intent.
+		{"R3-FEE-INTENT", "", "nothing else was committed"},
+		{"R3-FEE-INTENT", "", "only the fee instructions were"},
+		{"R3-FEE-INTENT", "", "can put any instructions in its fee intent"},
 		// The balance and the outputs' status do not settle an
 		// InvalidTransaction.
 		{"R2-DOC-2", "", "Settle it by the balance"},

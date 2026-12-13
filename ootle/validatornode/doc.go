@@ -40,9 +40,11 @@
 //     or 5xx, even one whose body is a JSON-RPC error), a timeout or an
 //     oversize answer is never "not found" or "empty".
 //   - A transaction result's FinalDecision is Commit also when only its fee
-//     was committed and its main instructions were rejected. Use
+//     intent was committed and its main intent was rejected. Use
 //     GetTransactionResultResponse.Outcome, which tells Accepted from
 //     OnlyFeeAccepted and Rejected, before treating a transaction as done.
+//     OnlyFeeAccepted does not prove that a payment was not made either:
+//     the fee intent can hold it (see OutcomeOnlyFeeAccepted).
 //   - A submit_transaction call through Call whose outcome is unknown returns
 //     an error wrapping ErrAmbiguousSubmit; settle it by looking the
 //     transaction up (see ErrAmbiguousSubmit), never from the answer to a

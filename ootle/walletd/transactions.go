@@ -404,7 +404,7 @@ func checkManifestText(req TransactionSubmitManifestRequest) error {
 // and submit it, or with req.DryRun execute it without submitting it
 // (transactions.submit_manifest). A submission returns before any outcome:
 // follow it with WaitTransactionOutcome. A dry run that is rejected (in full
-// or only its main instructions) fails with code CodeDryRunRejected, and a
+// or only its main intent) fails with code CodeDryRunRejected, and a
 // successful dry run returns RequiredFees and Result.
 //
 // Before sending, it refuses (with ErrInvalidSubmission) an empty manifest,

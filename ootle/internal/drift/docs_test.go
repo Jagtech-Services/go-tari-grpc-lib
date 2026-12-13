@@ -94,6 +94,29 @@ func TestNoHandRecordedDigests(t *testing.T) {
 	}
 }
 
+// TestReadmeFeeIntentCommit checks the README never reads a fee-intent commit
+// (OnlyFeeAccepted, AcceptFeeRejectRest) as proof that nothing was paid: the
+// wallet daemon merges a native-XTR stealth transfer into the fee intent,
+// payments included, and leaves the main intent empty.
+func TestReadmeFeeIntentCommit(t *testing.T) {
+	readme := squeeze(strings.ReplaceAll(readRepoFile(t, "README.md"), "//", " "))
+	for _, want := range []string{
+		"OnlyFeeAccepted does not prove that nothing was paid: the wallet puts a merged stealth transfer's payments in the fee intent, so read what it committed first",
+		"a Commit can be a fee-intent commit, and the fee intent can hold the payment itself",
+		"a `Commit` decision includes fee-intent commits (`OnlyFeeAccepted`), whose fee intent can hold the payment",
+		"a fee-intent commit (`OnlyFeeAccepted`) is not a success, nor proof that nothing was paid",
+	} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("README.md does not say %q", want)
+		}
+	}
+	for _, stale := range []string{"fee-only", "nothing else was committed"} {
+		if strings.Contains(readme, stale) {
+			t.Errorf("README.md says %q again", stale)
+		}
+	}
+}
+
 // TestReadmeSendingSettlesRejected checks the README's sending example treats
 // Rejected, like InvalidTransaction, as the wallet's record rather than a
 // settled network outcome (see walletd.OutcomeRejected).

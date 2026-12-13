@@ -115,6 +115,8 @@ const (
 	stringRS        = "crates/ootle_serde/src/string.rs"
 	clientSerdeRS   = "clients/wallet_daemon_client/src/serialize.rs"
 	feesRS          = "crates/engine_types/src/fees/mod.rs"
+	// stealthTransferAPIRS builds the wallet's stealth transfers.
+	stealthTransferAPIRS = "crates/wallet/sdk/src/apis/stealth_transfer/api.rs"
 )
 
 // upstreamDeps is the upstream code outside the marked definitions that
@@ -151,7 +153,19 @@ var upstreamDeps = []drift.Dep{
 	// and 415 before any handler runs.
 	{Ref: drift.Ref{Path: "Cargo.lock", Name: "crate:axum-jrpc"}, Review: transportReview},
 	{Ref: drift.Ref{Path: "Cargo.lock", Name: "crate:axum"}, Review: transportReview},
+	// What a fee-intent commit can hold: the instructions the network
+	// allows in a fee intent, and the wallet's merged stealth transfer,
+	// which puts a whole payment there and leaves the main intent empty.
+	{Ref: drift.Ref{Path: "crates/transaction/src/v1/instruction.rs", Name: "fn:is_allowed_in_fee_intent"}, Review: feeIntentReview},
+	{Ref: drift.Ref{Path: stealthTransferAPIRS, Name: "fn:merged_statement_fits_credit"}, Review: feeIntentReview},
+	{Ref: drift.Ref{Path: stealthTransferAPIRS, Name: "fn:generate_transfer_transaction"}, Review: feeIntentReview},
+	{Ref: drift.Ref{Path: stealthTransferAPIRS, Name: "fn:generate_merged_transfer_transaction"}, Review: feeIntentReview},
 }
+
+// feeIntentReview is what a change to what a fee intent can hold asks the
+// reviewer to check.
+const feeIntentReview = "the guidance on what a fee-intent commit can hold and which transfers the wallet merges into a fee intent " +
+	"(OutcomeOnlyFeeAccepted in outcome.go, ResultAcceptFeeRejectRest in engine.go, and the fee-intent commit docs in ../indexer and ../validatornode)"
 
 // handlerReview is what a change to the way a handler is run asks the
 // reviewer to check.

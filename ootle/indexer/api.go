@@ -406,8 +406,9 @@ func (c *Client) ListRecentTransactions(ctx context.Context, req ListRecentTrans
 // GetTransactionResult calls GET /transactions/{transaction_id}/result.
 //
 // A Finalized Commit is final, but FinalDecision.IsCommit() includes
-// fee-only commits, in which the main intent (a payment) was rejected and
-// only the fee charged: never record a payment as made from IsCommit alone
+// fee-intent commits, in which the main intent was rejected and only the fee
+// intent committed: never record a payment as made from IsCommit alone, nor
+// as not made from a fee-intent commit, whose fee intent may hold the payment
 // (see TransactionFinalized). A Finalized Abort is final only once the
 // network's current epoch is more than 3 epochs past the transaction's
 // max_epoch: until then consensus sequences the transaction again when it is

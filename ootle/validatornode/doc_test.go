@@ -10,8 +10,9 @@ import (
 )
 
 // declDocs returns the doc comments of the package's non-test declarations by
-// name ("Type.Method" for methods); a grouped const or var gets its group's
-// doc followed by its own.
+// name ("Type.Method" for methods, "Type.Field" for struct fields, the package
+// doc under "package"); a grouped const or var gets its group's doc followed
+// by its own.
 func declDocs(t *testing.T) map[string]string {
 	t.Helper()
 	entries, err := os.ReadDir(".")
@@ -38,6 +39,9 @@ func declDocs(t *testing.T) map[string]string {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if f.Doc != nil {
+			docs["package"] += f.Doc.Text()
+		}
 		for _, decl := range f.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
@@ -57,6 +61,16 @@ func declDocs(t *testing.T) map[string]string {
 					switch s := spec.(type) {
 					case *ast.TypeSpec:
 						docs[s.Name.Name] = text(d.Doc, s.Doc)
+						// Struct fields, as "Type.Field".
+						if st, ok := s.Type.(*ast.StructType); ok {
+							for _, field := range st.Fields.List {
+								for _, n := range field.Names {
+									if field.Doc != nil {
+										docs[s.Name.Name+"."+n.Name] = field.Doc.Text()
+									}
+								}
+							}
+						}
 					case *ast.ValueSpec:
 						for _, n := range s.Names {
 							docs[n.Name] = text(d.Doc, s.Doc)
@@ -100,6 +114,14 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 			"Rejected can be stale while a new attempt is under way",
 			"a replacement must spend the same inputs",
 		}},
+		// A fee-intent commit does not prove that a payment was not made:
+		// the wallet merges a native-XTR stealth transfer into the fee
+		// intent, payments included, and leaves the main intent empty.
+		{"R3-FEE-INTENT", "OutcomeOnlyFeeAccepted", []string{"this does not prove that a payment was not made", "generate_merged_transfer_transaction", "Read what the fee intent committed before treating a payment as not made"}},
+		{"R3-FEE-INTENT", "ErrAmbiguousSubmit", []string{"OutcomeOnlyFeeAccepted settles the transaction, not the payment", "read what it committed before sending a replacement", "whose fee intent may hold the payment"}},
+		{"R3-FEE-INTENT", "GetTransactionResultResponse.FinalDecision", []string{"Nor does a fee-intent commit mean that no payment was made"}},
+		{"R3-FEE-INTENT", "Decision.IsCommit", []string{"OutcomeOnlyFeeAccepted"}},
+		{"R3-FEE-INTENT", "package", []string{"OnlyFeeAccepted does not prove that a payment was not made either"}},
 		// The drift check fingerprints the submission path, not only where
 		// the mempool validates.
 		{"R2-DRIFT-3", "submitOutcomeUnknown", []string{"testdata/upstream-submit-fingerprints.txt", "propagation and the hand-over to consensus", "keep it complete"}},
@@ -124,6 +146,9 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		// The drift check is not limited to where the mempool validates
 		// (R2-DRIFT-3).
 		{"R2-DRIFT-3", "where the mempool validates a transaction"},
+		// A fee-intent commit can hold the payment (R3-FEE-INTENT).
+		{"R3-FEE-INTENT", "fee-only"},
+		{"R3-FEE-INTENT", "main instructions"},
 	} {
 		for decl, text := range docs {
 			if strings.Contains(flat(text), flat(tc.phrase)) {

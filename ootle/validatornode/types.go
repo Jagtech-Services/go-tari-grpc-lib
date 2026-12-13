@@ -402,10 +402,11 @@ type GetTransactionResultResponse struct {
 	TransactionExecution json.RawMessage `json:"transaction_execution"`
 	// FinalDecision is derived from the execution's finalize result: Commit
 	// when it was accepted in full OR only its fee intent was (the fee was
-	// charged and the main instructions, a transfer for example, were
-	// rejected and had no effect); Abort with the reason when it was
-	// rejected. Commit therefore does not mean the transaction's
-	// instructions took effect: use Outcome, which tells the two apart.
+	// charged, and the main intent was rejected and had no effect); Abort
+	// with the reason when it was rejected. Commit therefore does not mean
+	// the main intent took effect: use Outcome, which tells the two apart.
+	// Nor does a fee-intent commit mean that no payment was made: the fee
+	// intent may hold one (see OutcomeOnlyFeeAccepted).
 	FinalDecision Decision `json:"final_decision"`
 	// FinalizeAt is when the node finalized the transaction (UTC).
 	FinalizeAt DateTime `json:"finalize_at"`

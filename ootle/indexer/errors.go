@@ -44,7 +44,8 @@ var ErrNotSent = jsonrpc.ErrNotSent
 //
 // Reconcile by transaction id with GetTransactionResult, but only a Finalized
 // Commit settles it, and only as far as its execution result says (a Commit
-// includes a fee-only commit: see TransactionFinalized). A Finalized Abort,
+// includes a fee-intent commit, which may or may not hold the payment: see
+// TransactionFinalized). A Finalized Abort,
 // like the lack of any result, does not settle it until the network's
 // current epoch is more than 3 epochs past the transaction's max_epoch
 // (upstream's TRANSACTION_EXPIRY_GRACE_EPOCHS,
@@ -61,6 +62,9 @@ var ErrNotSent = jsonrpc.ErrNotSent
 // TransactionRejected) while an earlier committee member may still sequence
 // it. Until the transaction has a Finalized Commit or the network's epoch is
 // more than 3 past its max_epoch, a replacement must spend the same inputs.
+// A Finalized Commit of only the fee intent settles the transaction, not the
+// payment: the fee intent may hold the payment (see TransactionFinalized), so
+// read what it committed before sending a replacement.
 //
 // The indexer remembers up to 4096 finalized results it has verified, aborts
 // included, answers from them without asking the committee again, and does

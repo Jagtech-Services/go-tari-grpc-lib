@@ -521,8 +521,9 @@ type TransactionResultKind string
 const (
 	// ResultAccept: the whole transaction was applied.
 	ResultAccept TransactionResultKind = "Accept"
-	// ResultAcceptFeeRejectRest: only the fee instructions were applied;
-	// the fee was charged and the main instructions were rejected.
+	// ResultAcceptFeeRejectRest: the fee intent was applied, so the fee was
+	// charged, and the main intent was rejected. The fee intent may hold
+	// more than the fee: see OutcomeOnlyFeeAccepted.
 	ResultAcceptFeeRejectRest TransactionResultKind = "AcceptFeeRejectRest"
 	// ResultReject: nothing was applied.
 	ResultReject TransactionResultKind = "Reject"
@@ -537,11 +538,12 @@ const (
 type TransactionResult struct {
 	Kind TransactionResultKind
 	// Diff is the substate diff the result applies (upstream SubstateDiff,
-	// raw JSON): the whole transaction's for Accept, the fee instructions'
-	// for AcceptFeeRejectRest; nil for Reject.
+	// raw JSON): the whole transaction's for Accept, the fee intent's for
+	// AcceptFeeRejectRest (which may include payments: see
+	// OutcomeOnlyFeeAccepted); nil for Reject.
 	Diff json.RawMessage
-	// Reason is why the main instructions (AcceptFeeRejectRest) or the whole
-	// transaction (Reject) were rejected; nil for Accept.
+	// Reason is why the main intent (AcceptFeeRejectRest) or the whole
+	// transaction (Reject) was rejected; nil for Accept.
 	Reason *RejectReason
 }
 

@@ -84,10 +84,16 @@ type IndexerTransactionFinalizedResult struct {
 
 // TransactionFinalized is the Finalized variant of
 // IndexerTransactionFinalizedResult. A finalized transaction was committed or
-// aborted (FinalDecision), but a Commit includes a fee-only commit: the main
+// aborted (FinalDecision), but a Commit includes a fee-intent commit: the main
 // intent was rejected (TransactionResult::AcceptFeeRejectRest) and only the
-// fee was charged. FinalDecision.IsCommit() is therefore never proof that a
-// payment happened. Read the outcome from the decoded ExecutionResult's
+// fee intent was committed. FinalDecision.IsCommit() is therefore never proof
+// that a payment happened, and a fee-intent commit is not proof that none
+// did: the fee intent may hold more than the fee, and the wallet puts a whole
+// merged stealth transfer there, payments included, and leaves the main
+// intent empty (upstream crates/wallet/sdk/src/apis/stealth_transfer/api.rs,
+// generate_merged_transfer_transaction). Read what was committed from the
+// diff, or the recipients' outputs, before treating such a payment as not
+// made. Read the outcome from the decoded ExecutionResult's
 // finalize.result (Accept against AcceptFeeRejectRest), from the receipt
 // (GetTransactionResultQuery.IncludeProof, GetTransactionReceipt), or from
 // GetTransaction's Summary.Outcome == OutcomeCommit; treat a Commit with a nil

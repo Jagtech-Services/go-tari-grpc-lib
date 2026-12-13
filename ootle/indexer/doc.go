@@ -83,10 +83,13 @@
 // keeps answering a verified Abort it remembers even after a later attempt
 // committed, so once that point has passed, confirm an Abort with a
 // validator node (see ErrAmbiguousSubmit).
-// A Finalized Commit decision includes fee-only commits
-// (AcceptFeeRejectRest), so check the execution result, not
-// Decision.IsCommit alone, before treating a transaction as having done
-// what it was built to do.
+// A Finalized Commit decision includes fee-intent commits
+// (AcceptFeeRejectRest), whose main intent was rejected, so check the
+// execution result, not Decision.IsCommit alone, before treating a
+// transaction as having done what it was built to do. A fee-intent commit
+// can hold the payment itself (the wallet daemon puts a merged stealth
+// transfer there), so check what it committed before treating a payment as
+// not made either.
 //
 // Each of ootle/indexer, ootle/walletd and ootle/validatornode has its own
 // ErrAmbiguousSubmit sentinel, and every error wrapping one also wraps
