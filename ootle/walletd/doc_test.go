@@ -150,7 +150,7 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		{"R2-DOC-4", "package", []string{"Each entry of those lists is still held to the limit", "comes with another status was written by a proxy", "jsonrpc.ErrorCode also reports a proxy's code"}},
 		{"PAY-3", "OutputSpent", []string{"does not show that this wallet spent it"}},
 		{"PAY-3", "UTXO.CreditProblem", []string{"Spent is refused too", "one first seen Spent or Invalid needs manual review", "do not call CreditProblem again to take the count back"}},
-		{"PAY-1", "package", []string{"Invalid, as an output whose spend key the payer chose is", "first seen Unspent with no problem"}},
+		{"PAY-1", "package", []string{"Invalid, as an output whose spend key the payer chose is", "first seen Unspent or LockedForSpend with no problem, and only once IsOnChain is set", "one first seen Spent or Invalid needs manual review"}},
 		// A fee-intent commit does not prove that a payment was not made:
 		// the wallet merges a native-XTR stealth transfer into the fee
 		// intent, payments included, and leaves the main intent empty.

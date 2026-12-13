@@ -106,11 +106,13 @@
 //     chose is; Spent, which the list cannot show this wallet did; a status
 //     this package does not know; spendable by a condition the payer
 //     controls; frozen; or in another resource). Count an output when it is
-//     first seen Unspent with no problem. With walletd's indexer_trust
-//     "verify", a freeze or unfreeze lists an Invalid output Unspent again
-//     without validating it, so accept only resources no payer can freeze
-//     (see UTXO.CreditProblem). Memos, sender addresses, spend keys and
-//     destination tags are chosen by the payer and prove nothing.
+//     first seen Unspent or LockedForSpend with no problem, and only once
+//     IsOnChain is set; one first seen Spent or Invalid needs manual
+//     review. With walletd's indexer_trust "verify", a freeze or unfreeze
+//     lists an Invalid output Unspent again without validating it, so
+//     accept only resources no payer can freeze (see UTXO.CreditProblem).
+//     Memos, sender addresses, spend keys and destination tags are chosen
+//     by the payer and prove nothing.
 //
 // # Migrating from a hand-written client
 //
