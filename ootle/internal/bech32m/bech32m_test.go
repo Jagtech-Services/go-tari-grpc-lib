@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -277,7 +278,24 @@ func TestHugeInputRefusedFirst(t *testing.T) {
 	if !errors.Is(err, ErrInvalidFormat) || !strings.Contains(err.Error(), "longer than 1023") {
 		t.Fatalf("Decode(4 MiB) error = %v, want the code length error", err)
 	}
-	if allocs := testing.AllocsPerRun(5, func() { _, _, _ = Decode(huge) }); allocs > 4 {
-		t.Errorf("Decode(4 MiB) made %v allocations, want only the error's", allocs)
+	// Measured in bytes, not allocations: a copy or a lower-cased version of
+	// the input would cost 4 MiB, while the error costs a few hundred bytes.
+	// (The allocation count is not stable under the race detector.)
+	if n := bytesPerRun(5, func() { _, _, _ = Decode(huge) }); n > 16<<10 {
+		t.Errorf("Decode(4 MiB) allocated %d bytes per call, want only the error's", n)
 	}
+}
+
+// bytesPerRun is testing.AllocsPerRun in bytes: the average number of bytes
+// f allocates per call over runs calls, after one warm-up call.
+func bytesPerRun(runs int, f func()) uint64 {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	f()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for i := 0; i < runs; i++ {
+		f()
+	}
+	runtime.ReadMemStats(&after)
+	return (after.TotalAlloc - before.TotalAlloc) / uint64(runs)
 }
