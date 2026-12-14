@@ -1181,60 +1181,85 @@ func TestErrorRecordsHTTPStatus(t *testing.T) {
 	}
 }
 
-// TestAnswerBodiesAreNotQuoted: an error never quotes a JSON-RPC answer, nor
-// a body that reads like one, since the daemon's output can carry a credential
-// the client cannot know to redact (auth.request answers with a token). A
-// token-shaped string is redacted from any other body as well.
+// TestAnswerBodiesAreNotQuoted: an *HTTPError keeps no excerpt of a JSON-RPC
+// answer, nor of a body that reads like one (an answer cut short or garbled,
+// or a proxy echoing the request). Such a body can carry a secret the client
+// cannot know, here a key in hex that no scrub recognises. Each case says
+// whether its body is quoted, so the rule is pinned by the cases and not read
+// back from the code under test.
 func TestAnswerBodiesAreNotQuoted(t *testing.T) {
-	const token = "eyJ0eXAiOiJKV1QiLCJhbGciOiJFZERTQSJ9.eyJpZCI6NDIsInBlcm1pc3Npb25zIjpbIkFkbWluIl19.c2lnbmF0dXJlLWJ5dGVz"
+	const (
+		token = "eyJ0eXAiOiJKV1QiLCJhbGciOiJFZERTQSJ9.eyJpZCI6NDIsInBlcm1pc3Npb25zIjpbIkFkbWluIl19.c2lnbmF0dXJlLWJ5dGVz"
+		// A key in hex, as keys.import sends it and accounts.export_view_key
+		// answers with: neither one of the client's credentials nor shaped
+		// like a token.
+		key = "8f3e5b2a9c1d4e7f6a0b3c5d7e9f1a2b4c6d8e0f1a3b5c7d9e1f3a5b7c9d1e3f"
+	)
+	answer := `{"jsonrpc":"2.0","id":1,"result":{"view_secret_key":"` + key + `","token":"` + token + `"}}`
 	for _, tc := range []struct {
 		name   string
 		status int
 		body   string
+		// echo, when set, builds the body from the request the client sent,
+		// whose params carry key.
+		echo   func(req []byte) string
 		result bool // a JSON-RPC result refused for its status
+		quoted bool // the *HTTPError keeps an excerpt of the body
 		// cut: the body ends inside a value, which CallStream reports as
 		// a failed read rather than an *HTTPError.
 		cut bool
 	}{
-		{"result under 502", http.StatusBadGateway, `{"jsonrpc":"2.0","id":1,"result":{"token":"` + token + `"}}`, true, false},
-		{"result under 401", http.StatusUnauthorized, `{"jsonrpc":"2.0","id":1,"result":{"token":"` + token + `"}}`, true, false},
-		{"result cut short", http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":{"token":"` + token[:40], false, true},
-		{"result without jsonrpc, cut", http.StatusBadGateway, `{"id":1,"result":{"token":"` + token, false, true},
-		{"echoed request", http.StatusBadGateway, `<pre>{"jsonrpc":"2.0","method":"auth.request","params":{"token":"` + token + `"}}</pre>`, false, false},
-		{"token in a proxy page", http.StatusBadGateway, `<html>bad token ` + token + ` refused</html>`, false, false},
-		{"token start in a proxy page", http.StatusBadGateway, `<html>bad token ` + token[:24], false, false},
+		{name: "result under 502", status: http.StatusBadGateway, body: answer, result: true},
+		{name: "result under 401", status: http.StatusUnauthorized, body: answer, result: true},
+		{name: "result cut short", status: http.StatusOK, body: answer[:len(answer)-40], cut: true},
+		{name: "result without jsonrpc, cut", status: http.StatusBadGateway, body: `{"id":1,"result":{"view_secret_key":"` + key + `","token":"` + token, cut: true},
+		{name: "params without jsonrpc", status: http.StatusBadGateway, body: `{"id":1,"method":"keys.import","params":{"secret_key":"` + key + `"}}`},
+		{name: "echoed request", status: http.StatusBadGateway, echo: func(req []byte) string { return "<pre>" + string(req) + "</pre>" }},
+		{name: "token in a proxy page", status: http.StatusBadGateway, body: `<html>bad token ` + token + ` refused</html>`, quoted: true},
+		{name: "token start in a proxy page", status: http.StatusBadGateway, body: `<html>bad token ` + token[:24], quoted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := server(t, func(w http.ResponseWriter, r *http.Request) {
+				body := tc.body
+				if tc.echo != nil {
+					req, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Errorf("read request: %v", err)
+					}
+					body = tc.echo(req)
+				}
 				w.WriteHeader(tc.status)
-				writeJSON(w, tc.body)
+				writeJSON(w, body)
 			})
+			params := map[string]string{"secret_key": key}
 			var got []int
 			for i, err := range []error{
-				c.Call(context.Background(), "auth.request", nil, nil),
-				c.CallStream(context.Background(), "auth.request", nil, listUtxos(&got)),
+				c.Call(context.Background(), "keys.import", params, nil),
+				c.CallStream(context.Background(), "keys.import", params, listUtxos(&got)),
 			} {
 				if err == nil {
 					t.Fatal("no error")
 				}
-				if piece, ok := leaks(err.Error(), token); ok {
-					t.Errorf("error leaks %q of the token: %s", piece, err)
+				for _, secret := range []string{token, key} {
+					if piece, ok := leaks(err.Error(), secret); ok {
+						t.Errorf("call %d: error leaks %q of a secret: %s", i, piece, err)
+					}
 				}
 				if strings.Contains(err.Error(), "eyJ") {
-					t.Errorf("error keeps the start of the token: %s", err)
+					t.Errorf("call %d: error keeps the start of the token: %s", i, err)
 				}
 				var httpErr *HTTPError
 				if !errors.As(err, &httpErr) {
 					if tc.cut && i == 1 {
 						continue
 					}
-					t.Fatalf("error %v is not an *HTTPError", err)
+					t.Fatalf("call %d: error %v is not an *HTTPError", i, err)
 				}
 				if httpErr.result != tc.result {
-					t.Errorf("result = %v, want %v (%s)", httpErr.result, tc.result, err)
+					t.Errorf("call %d: result = %v, want %v (%s)", i, httpErr.result, tc.result, err)
 				}
-				if readsLikeJSONRPC([]byte(tc.body)) && httpErr.Body != "" {
-					t.Errorf("Body = %q, want no excerpt of a JSON-RPC document", httpErr.Body)
+				if quoted := httpErr.Body != ""; quoted != tc.quoted {
+					t.Errorf("call %d: Body = %q, want an excerpt: %v", i, httpErr.Body, tc.quoted)
 				}
 			}
 		})
