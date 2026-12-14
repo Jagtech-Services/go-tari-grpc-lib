@@ -125,6 +125,19 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		// The drift check fingerprints the submission path, not only where
 		// the mempool validates.
 		{"R2-DRIFT-3", "submitOutcomeUnknown", []string{"testdata/upstream-submit-fingerprints.txt", "propagation and the hand-over to consensus", "keep it complete"}},
+		// list_blocks lists the blocks after the first one in the index of
+		// the locked block's epoch, which is not a parent chain, and an
+		// empty page is not the end of the chain.
+		{"R4-LIST-BLOCKS", "Client.ListBlocks", []string{
+			"The node does not walk parents",
+			"in its index of the epoch of its current locked block, ordered by height and then block id, both descending",
+			"That is not a parent chain: forks and other blocks of the same height are listed too",
+			"An empty list means only that the first block is not in that epoch",
+			"not that the chain ends there",
+			"read its header's parent and call GetBlock",
+			"A node that has no locked block yet answers CodeInternalError",
+		}},
+		{"R4-LIST-BLOCKS", "ListBlocksRequest.FromID", []string{"is the first block listed", "not its parents"}},
 	} {
 		text, ok := docs[tc.decl]
 		if !ok {
@@ -149,6 +162,9 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		// A fee-intent commit can hold the payment (R3-FEE-INTENT).
 		{"R3-FEE-INTENT", "fee-only"},
 		{"R3-FEE-INTENT", "main instructions"},
+		// list_blocks does not walk parents (R4-LIST-BLOCKS).
+		{"R4-LIST-BLOCKS", "back through their parents"},
+		{"R4-LIST-BLOCKS", "back through its parents"},
 	} {
 		for decl, text := range docs {
 			if strings.Contains(flat(text), flat(tc.phrase)) {

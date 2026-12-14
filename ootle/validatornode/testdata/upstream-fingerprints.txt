@@ -5,6 +5,7 @@ Cargo.lock#crate:axum-jrpc 663346e474aceb65
 Cargo.lock#crate:time 30db717c49c67ca7
 applications/tari_validator_node/src/bootstrap.rs#call:format:network 666b55c557a052f6
 applications/tari_validator_node/src/json_rpc/handlers.rs#fn:get_identity 5f81d3b3a93542ad
+applications/tari_validator_node/src/json_rpc/handlers.rs#fn:list_blocks 6ae9982bd84d3512
 applications/tari_validator_node/src/json_rpc/handlers.rs#fn:submit_transaction 9c1eaa19228dda9a
 clients/base_node_client/src/types.rs#BaseLayerValidatorNode 404a42b56846245b
 clients/validator_node_client/src/types.rs#AddPeerRequest 5bae427eb877123a
@@ -72,6 +73,7 @@ crates/consensus_types/src/ids/macros.rs#macro:create_hash_type 45682b8624a9daf0
 crates/engine_types/src/commit_result.rs#AbortReason 4c396909735ee771
 crates/ootle_serde/src/hex.rs#file:* ff7272380a7a8f08
 crates/sidechain/src/types.rs#FixedHash 142580672db8d07d
+crates/state_store_rocksdb/src/reader.rs#fn:blocks_get_parent_chain eb9ae900953381c3
 crates/storage/src/state_store/mod.rs#Ordering 3fbd00679d5c7ac2
 crates/template_abi/src/template_def.rs#ArgDef bccbb29647c3400f
 crates/template_lib_types/src/crypto/ristretto.rs#RistrettoPublicKeyBytes 1060c826476a211c

@@ -8,7 +8,9 @@
 //!   cp gen_block_fixtures.rs crates/storage/examples/
 //!   cargo run -p tari_ootle_storage --example gen_block_fixtures > blocks.json
 //! then put the blocks in the answers, keeping their other members:
-//! list_blocks.json (block1, genesis: the block named and its parents),
+//! list_blocks.json (block1, genesis: the block named, then the blocks below
+//! it in the node's index of its epoch, here its parent as the chain has no
+//! forks),
 //! get_block.json (block1) and get_blocks.json (block2, block1). Set blockID,
 //! genesisBlockID and tipBlockID in ../fake_test.go to their header ids.
 //!

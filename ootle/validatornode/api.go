@@ -106,11 +106,22 @@ func (c *Client) GetTransactionResult(ctx context.Context, id TransactionID) (*G
 }
 
 // ListBlocks calls list_blocks: up to req.Limit blocks (at most
-// MaxBlocksPageLimit), from req.FromID or the current leaf block back through
-// their parents. An unknown FromID is CodeNotFound. With FromID nil,
-// CodeNotFound means the node has no leaf block for its current epoch (it is
-// not in a committee for the epoch, or consensus has not started there yet),
-// not that the chain is empty.
+// MaxBlocksPageLimit), starting with req.FromID or, with FromID nil, the
+// leaf block of the node's current epoch. The node does not walk parents:
+// after the first block it lists the blocks that follow it in its index of
+// the epoch of its current locked block, ordered by height and then block id,
+// both descending (upstream blocks_get_parent_chain in
+// crates/state_store_rocksdb/src/reader.rs). That is not a parent chain:
+// forks and other blocks of the same height are listed too, and the list
+// stops at the start of that epoch. An empty list means only that the first
+// block is not in that epoch (a FromID of another epoch, or, just after an
+// epoch change, the new epoch's leaf), not that the chain ends there. To
+// follow a block's ancestry, read its header's parent and call GetBlock.
+//
+// An unknown FromID is CodeNotFound. With FromID nil, CodeNotFound means the
+// node has no leaf block for its current epoch (it is not in a committee for
+// the epoch, or consensus has not started there yet), not that the chain is
+// empty. A node that has no locked block yet answers CodeInternalError.
 func (c *Client) ListBlocks(ctx context.Context, req ListBlocksRequest) (*ListBlocksResponse, error) {
 	return callTyped[ListBlocksResponse](ctx, c, MethodListBlocks, req)
 }

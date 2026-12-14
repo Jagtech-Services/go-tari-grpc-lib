@@ -73,7 +73,18 @@ var upstreamDeps = []drift.Dep{
 	{Ref: drift.Ref{Path: upstreamProtoVer, Name: "fn:parse_protocol_str"}, Review: identityReview},
 	{Ref: drift.Ref{Path: upstreamProtoVer, Name: "impl:FromStr:Version"}, Review: identityReview},
 	{Ref: drift.Ref{Path: upstreamProtoVer, Name: "fn:is_same_network"}, Review: identityReview},
+	// What list_blocks answers: the handler picks the first block (FromID,
+	// or the current epoch's leaf) and the RocksDB store lists the blocks
+	// after it in the index of its locked block's epoch, which is not a
+	// parent chain.
+	{Ref: drift.Ref{Path: upstreamHandlers, Name: "fn:list_blocks"}, Review: listBlocksReview},
+	{Ref: drift.Ref{Path: "crates/state_store_rocksdb/src/reader.rs", Name: "fn:blocks_get_parent_chain"}, Review: listBlocksReview},
 }
+
+// listBlocksReview is what a change to list_blocks asks the reviewer to
+// check.
+const listBlocksReview = "the ListBlocks and ListBlocksRequest.FromID docs in api.go and types.go (which block comes first, " +
+	"which blocks follow it and in what order, what an empty list means, and the error codes)"
 
 // identityReview is what a change to the protocol version code asks the
 // reviewer to check.

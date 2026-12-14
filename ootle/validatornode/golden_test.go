@@ -319,7 +319,9 @@ func goldenCases(t *testing.T) []goldenCase {
 				return c.ListBlocks(ctx, ListBlocksRequest{FromID: &block, Limit: 10})
 			},
 			check: as(func(t *testing.T, r *ListBlocksResponse) {
-				// The block named, then its parents.
+				// The block named, then the blocks below it in the node's
+				// index of its epoch: here its parent, as the fixture's
+				// chain has no forks.
 				if got := blockIDs(t, r.Blocks); len(got) != 2 || got[0] != blockID || got[1] != genesisBlockID {
 					t.Errorf("blocks %v", got)
 				}

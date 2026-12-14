@@ -428,8 +428,10 @@ func (r GetTransactionResultResponse) validate() error {
 //
 // Upstream: clients/validator_node_client/src/types.rs#ListBlocksRequest
 type ListBlocksRequest struct {
-	// FromID, when set, lists Limit blocks from that block back through its
-	// parents; otherwise from the current leaf block.
+	// FromID, when set, is the first block listed; otherwise the leaf block
+	// of the node's current epoch is. The blocks after it are those that
+	// follow it in the node's index of its locked block's epoch, not its
+	// parents (see Client.ListBlocks).
 	FromID *BlockID `json:"from_id"`
 	// Limit is clamped by the node to 1..MaxBlocksPageLimit.
 	Limit uint64 `json:"limit"`
