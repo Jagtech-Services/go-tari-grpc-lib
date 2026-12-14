@@ -216,7 +216,7 @@ func (c *Client) sendAccepting(ctx context.Context, req request, extra ...int) (
 	hreq, err := http.NewRequestWithContext(ctx, req.method, u.String(), body)
 	if err != nil {
 		cancel()
-		return nil, fail(fmt.Errorf("%w: build request: %w", ErrNotSent, withoutURL(err)))
+		return nil, fail(fmt.Errorf("%w: build request: %w", ErrNotSent, c.transportError(err)))
 	}
 	accept := req.accept
 	if accept == "" {
@@ -229,10 +229,12 @@ func (c *Client) sendAccepting(ctx context.Context, req request, extra ...int) (
 	resp, err := c.http.Do(hreq)
 	if err != nil {
 		cancel()
+		// Go's text can quote what the server sent back (see transportError).
+		err = c.transportError(err)
 		if progress.provablyNotSent() {
-			return nil, fail(fmt.Errorf("%w: %w", ErrNotSent, withoutURL(err)))
+			return nil, fail(fmt.Errorf("%w: %w", ErrNotSent, err))
 		}
-		return nil, fail(withoutURL(err))
+		return nil, fail(err)
 	}
 	if (resp.StatusCode < 200 || resp.StatusCode > 299) && !containsInt(extra, resp.StatusCode) {
 		se := c.statusError(resp)
@@ -317,7 +319,7 @@ func (c *Client) readBody(resp *response) ([]byte, error) {
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResponseBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read response: %w", withoutURL(err))
+		return nil, fmt.Errorf("read response: %w", c.transportError(err))
 	}
 	if int64(len(raw)) > c.maxResponseBytes {
 		return nil, fmt.Errorf("%w (limit %d bytes)", ErrResponseTooLarge, c.maxResponseBytes)
@@ -382,4 +384,14 @@ func withoutURL(err error) error {
 		return urlErr.Err
 	}
 	return err
+}
+
+// transportError returns err, a failure to send a request or to read its
+// answer, without the URL net/http puts in front of it and with the base
+// URL's secrets replaced in its text: Go's own text can quote what the server
+// sent back, and a server that echoes the request line makes net/http quote
+// the request target (`malformed HTTP status code "/indexer/info?token=..."`).
+// errors.Is and errors.As still see err (see redact.Reword).
+func (c *Client) transportError(err error) error {
+	return c.secrets.ScrubError(withoutURL(err))
 }

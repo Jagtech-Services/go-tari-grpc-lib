@@ -9,7 +9,10 @@
 //     (userinfo, a token in the query) that must not reach logs. A transport
 //     error keeps Go's own text, which can name the host and port dialled
 //     ("dial tcp 10.0.0.5:18000: connect: connection refused") or the host
-//     name looked up, but never the URL's userinfo, path or query.
+//     name looked up, but never the URL's userinfo, path or query: where
+//     Go's text quotes one (a server that echoes the request line back makes
+//     it quote the request target), it is replaced by "[redacted]", as in
+//     the text of a read that failed.
 //   - A response is read whole only up to a limit (DefaultMaxResponseBytes);
 //     past it the call fails with ErrResponseTooLarge rather than returning a
 //     truncated document. CallStream decodes an unbounded result one value at a
@@ -321,7 +324,7 @@ func (c *Client) Call(ctx context.Context, method string, params, result any, op
 
 	raw, err := readLimited(resp.Body, c.maxResponseBytes)
 	if err != nil {
-		return fmt.Errorf("%s: read response: %w", method, withoutURL(err))
+		return fmt.Errorf("%s: read response: %w", method, transportError(err, secrets))
 	}
 	var decoded response
 	if err := json.Unmarshal(raw, &decoded); err != nil {
@@ -399,7 +402,7 @@ func (c *Client) CallStream(ctx context.Context, method string, params any, deco
 		if isStructural(err) {
 			return notJSONRPC(false)
 		}
-		return fmt.Errorf("%s: read response: %w", method, withoutURL(err))
+		return fmt.Errorf("%s: read response: %w", method, transportError(err, secrets))
 	}
 	ok := is2xx(resp.StatusCode)
 
@@ -529,7 +532,7 @@ func (c *Client) post(ctx context.Context, method string, params any, cc callCon
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
 		cancel()
-		return nil, nil, fmt.Errorf("%s: build request: %w: %w", method, ErrNotSent, withoutURL(err))
+		return nil, nil, fmt.Errorf("%s: build request: %w: %w", method, ErrNotSent, transportError(err, c.secretsFor(cc)))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -539,10 +542,12 @@ func (c *Client) post(ctx context.Context, method string, params any, cc callCon
 	resp, err := c.http.Do(req)
 	if err != nil {
 		cancel()
+		// Go's text can quote what the server sent back (see transportError).
+		err = transportError(err, c.secretsFor(cc))
 		if progress.provablyNotSent() {
-			return nil, nil, fmt.Errorf("%s: %w: %w", method, ErrNotSent, withoutURL(err))
+			return nil, nil, fmt.Errorf("%s: %w: %w", method, ErrNotSent, err)
 		}
-		return nil, nil, fmt.Errorf("%s: %w", method, withoutURL(err))
+		return nil, nil, fmt.Errorf("%s: %w", method, err)
 	}
 	return resp, cancel, nil
 }
@@ -585,6 +590,16 @@ func withoutURL(err error) error {
 		return urlErr.Err
 	}
 	return err
+}
+
+// transportError returns err, a failure to send a request or to read its
+// answer, without the URL net/http puts in front of it and with the call's
+// credentials replaced in its text: Go's own text can quote what the server
+// sent back, and a server that echoes the request line makes net/http quote
+// the request target (`malformed HTTP status code "/json_rpc?token=..."`).
+// errors.Is and errors.As still see err (see redact.Reword).
+func transportError(err error, secrets *redact.Secrets) error {
+	return secrets.ScrubError(withoutURL(err))
 }
 
 // readLimited reads all of r, failing with ErrResponseTooLarge rather than
@@ -667,20 +682,8 @@ func decodeError(err error, secrets *redact.Secrets) error {
 	if msg == text {
 		return err
 	}
-	return &rewordedError{err: err, msg: msg}
+	return redact.Reword(err, msg)
 }
-
-// rewordedError is err with its text replaced by msg. It has no Unwrap
-// method, so that walking the chain with errors.Unwrap never reaches err's
-// text; Is and As still match err.
-type rewordedError struct {
-	err error
-	msg string
-}
-
-func (e *rewordedError) Error() string        { return e.msg }
-func (e *rewordedError) Is(target error) bool { return errors.Is(e.err, target) }
-func (e *rewordedError) As(target any) bool   { return errors.As(e.err, target) }
 
 // cleanText removes control characters and invalid UTF-8 from server text,
 // one rune at a time (see redact.Secrets.ScrubPrefix).

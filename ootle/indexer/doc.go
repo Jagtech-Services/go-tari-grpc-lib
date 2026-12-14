@@ -12,10 +12,13 @@
 //   - The base URL never appears in an error. Its secrets are removed from
 //     error messages a server echoes back: the userinfo (user, password and
 //     the Basic Authorization value built from them), the base path and its
-//     longer segments, and the query and its values, each as written and
-//     escaped. A transport error keeps Go's own text, which can name the
-//     host and port dialled or the host name looked up, but never the URL's
-//     userinfo, path or query.
+//     longer segments, and the query and its values, each as written,
+//     escaped, and as Go's %q verb quotes it. A transport error keeps Go's
+//     own text, which can name the host and port dialled or the host name
+//     looked up, but never the URL's userinfo, path or query: where Go's
+//     text quotes one (a server that echoes the request line back makes it
+//     quote the request target), it is replaced by "[redacted]", as in the
+//     text of a read that failed.
 //   - Responses are read whole only up to a limit (DefaultMaxResponseBytes,
 //     64 MiB, upstream's own client limit); past it a call fails with
 //     ErrResponseTooLarge instead of decoding a truncated document. Error

@@ -241,7 +241,7 @@ func (c *Client) openEventStream(ctx context.Context, op, path string, query map
 }
 
 // streamError classifies the end of an event stream.
-func streamError(ctx context.Context, op string, err error, idle error) error {
+func (c *Client) streamError(ctx context.Context, op string, err error, idle error) error {
 	switch {
 	case idle != nil:
 		return opErrorf(op, "%w", idle)
@@ -250,7 +250,7 @@ func streamError(ctx context.Context, op string, err error, idle error) error {
 	case errors.Is(err, io.EOF):
 		return opErrorf(op, "%w", ErrStreamEnded)
 	}
-	return opErrorf(op, "%w", withoutURL(err))
+	return opErrorf(op, "%w", c.transportError(err))
 }
 
 // IndexerEvent is an event of GET /events. Name is the SSE event name; for
@@ -284,7 +284,7 @@ func (c *Client) SubscribeEvents(ctx context.Context, fn func(IndexerEvent) erro
 	for {
 		ev, err := sse.next()
 		if err != nil {
-			return streamError(ctx, op, err, closeFn())
+			return c.streamError(ctx, op, err, closeFn())
 		}
 		out := IndexerEvent{Name: ev.typ, Data: ev.data}
 		switch ev.typ {
@@ -359,7 +359,7 @@ func (c *Client) StreamTransactionEvents(ctx context.Context, req StreamTransact
 	for {
 		ev, err := sse.next()
 		if err != nil {
-			return streamError(ctx, op, err, closeFn())
+			return c.streamError(ctx, op, err, closeFn())
 		}
 		msg := TransactionEventMessage{Topic: ev.typ}
 		if !ev.ownID {
@@ -704,7 +704,7 @@ func (c *Client) StreamUTXOUpdates(ctx context.Context, req GetUtxoUpdatesReques
 			return nil
 		}
 		if err != nil {
-			return opErrorf(op, "%w", withoutURL(err))
+			return opErrorf(op, "%w", c.transportError(err))
 		}
 		var f UtxoUpdatePayload
 		if err := decodeStrict(line, &f); err != nil {

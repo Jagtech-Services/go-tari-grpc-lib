@@ -1,7 +1,10 @@
 package redact
 
 import (
+	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -235,5 +238,61 @@ func TestScrubTokenShapes(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestQuotedSecrets: net/http's own errors quote what a server sent back
+// with %q, which escapes a quote or backslash in a secret; the secret is
+// replaced in that form too.
+func TestQuotedSecrets(t *testing.T) {
+	u, err := url.Parse(`http://example.com/a"b\c-path/json_rpc?token=qu"ote\querytoken0123456789`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := FromURL(u)
+	text := fmt.Sprintf("malformed HTTP status code %q", u.RequestURI())
+	got := s.Scrub(text)
+	if got != `malformed HTTP status code "`+Replacement+`?`+Replacement+`"` {
+		t.Errorf("Scrub(%q) = %q, want the path and query replaced", text, got)
+	}
+}
+
+type testError struct{ text string }
+
+func (e *testError) Error() string { return e.text }
+
+// TestScrubError: an error whose text holds a secret comes back with the
+// secret replaced in its text; errors.Is and errors.As still see the error
+// and what it wraps, but errors.Unwrap does not return it, so no reporter
+// that walks the chain records the text that was replaced. Any other error
+// comes back as it is.
+func TestScrubError(t *testing.T) {
+	s := (*Secrets)(nil).With("querytoken0123456789")
+	if s.ScrubError(nil) != nil {
+		t.Error("ScrubError(nil) is not nil")
+	}
+	clean := fmt.Errorf("dial tcp 10.0.0.5:18000: %w", context.DeadlineExceeded)
+	if got := s.ScrubError(clean); got != clean {
+		t.Errorf("ScrubError(%v) = %v, want it as it is", clean, got)
+	}
+
+	inner := &testError{text: `proxy refused "/json_rpc?token=querytoken0123456789"`}
+	err := fmt.Errorf("transport: %w: %w", inner, context.DeadlineExceeded)
+	got := s.ScrubError(err)
+	if want := `transport: proxy refused "/json_rpc?token=` + Replacement + `": context deadline exceeded`; got.Error() != want {
+		t.Errorf("ScrubError text = %q, want %q", got, want)
+	}
+	if !errors.Is(got, context.DeadlineExceeded) {
+		t.Error("errors.Is does not see the wrapped context.DeadlineExceeded")
+	}
+	var te *testError
+	if !errors.As(got, &te) || te != inner {
+		t.Error("errors.As does not find the wrapped *testError")
+	}
+	if errors.Unwrap(got) != nil {
+		t.Error("errors.Unwrap returns the error whose text was replaced")
+	}
+	if got := Reword(err, "other text"); got.Error() != "other text" || !errors.Is(got, context.DeadlineExceeded) || errors.Unwrap(got) != nil {
+		t.Errorf("Reword = %v", got)
 	}
 }

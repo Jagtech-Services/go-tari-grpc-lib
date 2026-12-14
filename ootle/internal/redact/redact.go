@@ -7,9 +7,11 @@ package redact
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -39,8 +41,9 @@ type Secrets struct {
 // FromURL returns the secrets of u: its userinfo, the Basic Authorization
 // value net/http derives from it (base64 of "user:password"), its path and
 // the path segments of 8 bytes or more, and its query and query values (a
-// token is often passed in any of these). Each is held as given and in its
-// query- and path-escaped forms.
+// token is often passed in any of these). Each is held as given, in its
+// query- and path-escaped forms, and as Go's %q verb writes it between the
+// quotes (net/http's own errors quote what a server sent back that way).
 func FromURL(u *url.URL) *Secrets {
 	var b builder
 	if u == nil {
@@ -177,6 +180,40 @@ func (s *Secrets) ScrubPrefix(text string, cut bool, clean func(string) string) 
 	return strings.ToValidUTF8(whole[:n], "")
 }
 
+// ScrubError returns err with its text scrubbed (see Scrub): err itself when
+// Scrub leaves the text as it is, otherwise Reword(err, the scrubbed text).
+// A nil err gives nil. A transport or read error is Go's own text, which can
+// quote what a server sent back: a server that echoes the request line makes
+// net/http quote the request target, path and query included.
+func (s *Secrets) ScrubError(err error) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	if msg := s.Scrub(text); msg != text {
+		return Reword(err, msg)
+	}
+	return err
+}
+
+// Reword returns err with its text replaced by msg. errors.Is and errors.As
+// still match err and the errors it wraps, but the result has no Unwrap
+// method: walking the chain with errors.Unwrap never reaches err, whose text
+// msg replaced, so an error reporter that records the text of every error in
+// a chain (as sentry-go does) does not record it. An error errors.As finds in
+// err's chain keeps its own text.
+func Reword(err error, msg string) error { return &reworded{err: err, msg: msg} }
+
+// reworded is err with its text replaced by msg (see Reword).
+type reworded struct {
+	err error
+	msg string
+}
+
+func (e *reworded) Error() string        { return e.msg }
+func (e *reworded) Is(target error) bool { return errors.Is(e.err, target) }
+func (e *reworded) As(target any) bool   { return errors.As(e.err, target) }
+
 type builder struct {
 	seen map[string]bool
 	list []string
@@ -186,7 +223,8 @@ func (b *builder) add(s string, min int) {
 	if len(s) < min {
 		return
 	}
-	for _, v := range []string{s, url.QueryEscape(s), url.PathEscape(s)} {
+	quoted := strconv.Quote(s)
+	for _, v := range []string{s, url.QueryEscape(s), url.PathEscape(s), quoted[1 : len(quoted)-1]} {
 		b.addOne(v)
 	}
 }
