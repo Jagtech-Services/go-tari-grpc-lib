@@ -829,63 +829,76 @@ func TestTokenAfterAJSONEscapeIsRedacted(t *testing.T) {
 }
 
 // TestSecretCutAtTheLimitDoesNotLeak: an *HTTPError keeps only the start of a
-// long body, and where it stops reading may split a secret the body echoes.
-// Text before that point which cleaning or scrubbing shortens must not pull
-// the part of the secret left before it into the kept text.
+// body, and where it stops may split a secret the body echoes. No part of the
+// secret may leak when text before it shrinks once cleaned or scrubbed, which
+// moves it across the end of the excerpt, when the body ends inside it, or
+// when it lies across the end of what httpError looks through. The bearer
+// token is tried both shaped like one the wallet daemon issues, which is
+// recognised from its first characters, and not, when only the whole of it
+// is known.
 func TestSecretCutAtTheLimitDoesNotLeak(t *testing.T) {
-	const token = "tw_bearer-token-0123456789abcdefghijklmnop"
-	// Each body puts the token 20 bytes before keep, the most httpError
-	// reads, so that only its first 20 bytes are read.
+	// Each body puts the token 20 bytes before one of those ends; the
+	// fillers are not hex digits, whose long runs an excerpt replaces.
 	cases := map[string]struct {
-		body    func(keep int) string
+		body    func(token string) string
 		cutOff  bool // the connection ends right after the token's start
+		quoted  bool // the *HTTPError keeps an excerpt, the token replaced
 		streams []bool
 	}{
-		"after control characters": {body: func(keep int) string {
-			lead := "<html>" + strings.Repeat("\n\t", 150)
-			return lead + strings.Repeat("a", keep-20-len(lead)) + token + strings.Repeat("z", 2000)
-		}, streams: []bool{false, true}},
-		"after whole echoes": {body: func(keep int) string {
-			lead := strings.Repeat("Authorization: Bearer "+token+"; ", 5)
-			return lead + strings.Repeat("a", keep-20-len(lead)) + token + strings.Repeat("z", 2000)
-		}, streams: []bool{false, true}},
-		"body ends inside the secret": {body: func(keep int) string {
-			return "<html>" + strings.Repeat("a", 100) + token[:20]
+		"after control characters": {body: func(token string) string {
+			lead := "<html>" + strings.Repeat("\n\t", 150) // cleaned to <html>
+			return lead + strings.Repeat("z", maxErrorBodyBytes-20-len("<html>")) + token + strings.Repeat("y", 2000)
+		}, quoted: true, streams: []bool{false, true}},
+		"after whole echoes": {body: func(token string) string {
+			echo := "Authorization: Bearer " + token + "; "
+			scrubbed := len(echo) - len(token) + len("[redacted]")
+			return strings.Repeat(echo, 5) + strings.Repeat("z", maxErrorBodyBytes-20-5*scrubbed) + token + strings.Repeat("y", 2000)
+		}, quoted: true, streams: []bool{false, true}},
+		"body ends inside the secret": {body: func(token string) string {
+			return "<html>" + strings.Repeat("z", 100) + token[:20]
 		}, cutOff: true, streams: []bool{true}},
+		"across the end of what is looked through": {body: func(token string) string {
+			return strings.Repeat("z", maxErrorScanBytes-20) + token + strings.Repeat("y", 2000)
+		}, streams: []bool{false, true}},
 	}
-	for name, tc := range cases {
-		for _, stream := range tc.streams {
-			t.Run(fmt.Sprintf("%s/stream=%v", name, stream), func(t *testing.T) {
-				var keep int
-				c := server(t, func(w http.ResponseWriter, r *http.Request) {
-					body := tc.body(keep)
-					if tc.cutOff {
-						// Promise more than is sent: the connection ends
-						// after the start of the token.
-						w.Header().Set("Content-Length", "100000")
+	for _, token := range []string{"tw_bearer-token-0123456789abcdefghijklmnop", "bearer-token-0123456789abcdefghijklmnop"} {
+		for name, tc := range cases {
+			for _, stream := range tc.streams {
+				t.Run(fmt.Sprintf("%s/%s/stream=%v", token[:3], name, stream), func(t *testing.T) {
+					c := server(t, func(w http.ResponseWriter, r *http.Request) {
+						if tc.cutOff {
+							// Promise more than is sent: the connection
+							// ends after the start of the token.
+							w.Header().Set("Content-Length", "100000")
+						}
+						w.WriteHeader(http.StatusBadGateway)
+						_, _ = io.WriteString(w, tc.body(token))
+					})
+					var err error
+					if stream {
+						var got []int
+						err = c.CallStream(context.Background(), "m", nil, listUtxos(&got), WithBearerToken(token))
+					} else {
+						err = c.Call(context.Background(), "m", nil, nil, WithBearerToken(token))
 					}
-					w.WriteHeader(http.StatusBadGateway)
-					_, _ = io.WriteString(w, body)
+					if err == nil {
+						t.Fatal("no error")
+					}
+					var httpErr *HTTPError
+					if !tc.cutOff && !errors.As(err, &httpErr) {
+						t.Fatalf("error %v is not an *HTTPError", err)
+					}
+					if piece, ok := leaks(err.Error(), token); ok {
+						t.Fatalf("error leaks %q of the token: %s", piece, err)
+					}
+					if httpErr != nil && (httpErr.Body != "") != tc.quoted {
+						t.Errorf("Body = %q, want an excerpt: %v", httpErr.Body, tc.quoted)
+					}
+					if tc.quoted && !strings.HasSuffix(strings.TrimRight(httpErr.Body, "y"), "[redacted]") {
+						t.Errorf("Body = %q, want the token replaced at its end", httpErr.Body)
+					}
 				})
-				keep = errorBodyKeep(c.secretsFor(callConfig{token: token}))
-				var err error
-				if stream {
-					var got []int
-					err = c.CallStream(context.Background(), "m", nil, listUtxos(&got), WithBearerToken(token))
-				} else {
-					err = c.Call(context.Background(), "m", nil, nil, WithBearerToken(token))
-				}
-				if err == nil {
-					t.Fatal("no error")
-				}
-				var httpErr *HTTPError
-				if !tc.cutOff && !errors.As(err, &httpErr) {
-					t.Fatalf("error %v is not an *HTTPError", err)
-				}
-				if piece, ok := leaks(err.Error(), token); ok {
-					t.Fatalf("error leaks %q of the token: %s", piece, err)
-				}
-			})
+			}
 		}
 	}
 }
@@ -1255,6 +1268,16 @@ func TestAnswerBodiesAreNotQuoted(t *testing.T) {
 		{name: "request split by CR LF", status: http.StatusForbidden, echo: func(req []byte) string {
 			return "<html><pre>" + splitEvery(string(req), "\r\n", 4) + "</pre></html>"
 		}},
+		// No such check sees every form a proxy may echo the request in,
+		// such as one with a character cleaning keeps inside each member
+		// name; the excerpt is kept then, but not a run of 64 or more hex
+		// digits in it, the form of the key, wherever the excerpt ends.
+		{name: "request with broken member names", status: http.StatusForbidden, quoted: true, echo: func(req []byte) string {
+			return "<html><pre>" + strings.NewReplacer("jsonrpc", "json\u200brpc", `"params"`, `"par\u200bams"`).Replace(string(req)) + "</pre></html>"
+		}},
+		{name: "key in a proxy page", status: http.StatusBadGateway, quoted: true, body: `<html>upstream refused key ` + key + `</html>`},
+		{name: "key across the excerpt's end", status: http.StatusBadGateway, quoted: true,
+			body: `<html>` + strings.Repeat("z", maxErrorBodyBytes-20-len(`<html>`)) + key + `</html>`},
 	}
 	// An answer without its jsonrpc member (garbled, or rewritten by a
 	// proxy), embedded with its quotes escaped in each form an echo may give
@@ -1322,6 +1345,30 @@ func TestAnswerBodiesAreNotQuoted(t *testing.T) {
 	var httpErr *HTTPError
 	if !errors.As(err, &httpErr) || httpErr.Body != "<html>502 Bad Gateway</html>" {
 		t.Errorf("proxy page: %v, Body %q", err, httpErr.Body)
+	}
+}
+
+// TestRedactHexRuns: an *HTTPError excerpt replaces every run of 64 or more
+// hex digits, in either case, and nothing shorter.
+func TestRedactHexRuns(t *testing.T) {
+	const key = "8f3e5b2a9c1d4e7f6a0b3c5d7e9f1a2b4c6d8e0f1a3b5c7d9e1f3a5b7c9d1e3f"
+	for _, tc := range []struct{ in, want string }{
+		{"", ""},
+		{"no hex here: xyz", "no hex here: xyz"},
+		{key[:63], key[:63]},
+		{key, "[redacted]"},
+		{strings.ToUpper(key), "[redacted]"},
+		{key + "0", "[redacted]"},
+		{key + key, "[redacted]"},
+		{"0x" + key, "0x[redacted]"},
+		{`{"secret_key":"` + key + `"}`, `{"secret_key":"[redacted]"}`},
+		{key + " " + key[:63] + " " + key, "[redacted] " + key[:63] + " [redacted]"},
+		{"é" + key + "é", "é[redacted]é"},
+		{"id " + key[:32] + "-" + key[32:], "id " + key[:32] + "-" + key[32:]},
+	} {
+		if got := redactHexRuns(tc.in); got != tc.want {
+			t.Errorf("redactHexRuns(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 

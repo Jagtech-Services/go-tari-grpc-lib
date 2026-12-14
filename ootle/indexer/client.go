@@ -288,7 +288,10 @@ func (c *Client) newStatusError(resp *http.Response, raw []byte, more bool) *Sta
 	// Truncate last, so that no secret is cut into a part the scrub misses.
 	// (A body cut at the limit is never the indexer's own JSON error; one
 	// whose read failed after a whole JSON error loses the end of its
-	// message, which is the safe way to err.)
+	// message, which is the safe way to err.) Unlike an ootle/jsonrpc
+	// *HTTPError, the message keeps runs of hex digits: the indexer names
+	// transactions, substates and templates by 64 of them, and no request of
+	// this client carries a secret key.
 	se.Message = truncateText(c.secrets.ScrubPrefix(msg, cut, cleanText), maxErrorMessageBytes)
 	return se
 }

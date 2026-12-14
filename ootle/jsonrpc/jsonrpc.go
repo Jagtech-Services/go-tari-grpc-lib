@@ -76,6 +76,11 @@ const (
 	// failed call costs does not grow with what the server sends.
 	maxErrorScanBytes = 64 << 10
 
+	// minHexRunDigits is the shortest run of hex digits an *HTTPError
+	// excerpt replaces: the wallet daemon's secret keys are 32 bytes, which
+	// it reads and writes in hex.
+	minHexRunDigits = 64
+
 	// maxDecodeErrorBytes bounds the text of an error decoding a result,
 	// which may quote the daemon's answer.
 	maxDecodeErrorBytes = 1024
@@ -147,22 +152,26 @@ func ErrorCode(err error) (code int, ok bool) {
 // (not trusted)".
 type HTTPError struct {
 	StatusCode int
-	// Body is the start of the response body, with control characters removed
-	// and the call's credentials (its bearer token, and the endpoint's
-	// userinfo, path and query), and anything shaped like a token the wallet
-	// daemon issues (a JSON Web Token, or a tw_ or tc_ token), replaced by
-	// "[redacted]": a proxy's error page may echo the request.
-	// Where the body was cut, its end is dropped, since a credential cut in
-	// two cannot be recognised. Body is empty for a JSON-RPC answer, and for
-	// a body that reads like JSON-RPC, as received or once control characters
-	// and invalid UTF-8 are removed (which joins up a request echoed in
-	// UTF-16, or with a line break every few characters), however a proxy
-	// that embeds it has escaped its quotes (as a JSON string, as HTML, or
-	// percent-encoded): one that contains the word jsonrpc, in any case, or a
-	// result or params member name right after a quote. That is the daemon's
-	// output or the client's request, which can carry credentials the client
-	// cannot know, such as the token auth.request answers with or the key in
-	// hex that keys.import sends. Body is empty too for a body over 64 KiB, or
+	// Body is the start of the response body, at most 512 bytes of it, with
+	// control characters and invalid UTF-8 removed. A proxy's error page may
+	// echo the request, so the call's credentials (its bearer token, and the
+	// endpoint's userinfo, path and query), anything shaped like a token the
+	// wallet daemon issues (a JSON Web Token, or a tw_ or tc_ token) and any
+	// run of 64 or more hex digits (how the wallet daemon's secret keys are
+	// written) are replaced by "[redacted]", in the whole body before it is
+	// cut, so that none is cut in two.
+	//
+	// Body is empty for a JSON-RPC answer, and for a body that reads like
+	// JSON-RPC, as received or once control characters and invalid UTF-8 are
+	// removed (which joins up a request echoed in UTF-16, or with a line break
+	// every few characters), however a proxy that embeds it has escaped its
+	// quotes (as a JSON string, as HTML, or percent-encoded): one that
+	// contains the word jsonrpc, in any case, or a result or params member
+	// name right after a quote. That is the daemon's output or the client's
+	// request, which can carry credentials the client cannot know, such as
+	// the token auth.request answers with or the key in hex that keys.import
+	// sends; no such check sees every form a proxy may echo the request in,
+	// hence the hex digits above. Body is empty too for a body over 64 KiB, or
 	// one that could not be read to its end: the client does not look through
 	// such a body for JSON-RPC.
 	Body string
@@ -625,11 +634,6 @@ func readLimited(r io.Reader, limit int64) ([]byte, error) {
 	return raw, nil
 }
 
-// errorBodyKeep is how much of a body httpError needs: the part an *HTTPError
-// keeps, and enough past it that a secret the cut would split is still found
-// whole.
-func errorBodyKeep(secrets *redact.Secrets) int { return maxErrorBodyBytes + secrets.Longest() }
-
 // httpError builds the *HTTPError of a response that is not a JSON-RPC answer,
 // or (result) of a JSON-RPC answer with a result refused for its status. body
 // is the start of the response, and more reports whether the response goes on
@@ -647,6 +651,11 @@ func errorBodyKeep(secrets *redact.Secrets) int { return maxErrorBodyBytes + sec
 // an excerpt keeps. So that a server cannot make that cost seconds of CPU per
 // call, a body longer than maxErrorScanBytes, or not read to its end, is not
 // looked through, and keeps no excerpt.
+//
+// In the excerpt it keeps, every run of minHexRunDigits or more hex digits is
+// replaced too: that is how the wallet daemon's secret keys are written, and
+// no check for JSON-RPC sees every form a proxy may echo the request in (a
+// member name broken by a character cleaning keeps, base64).
 func httpError(status int, body []byte, more, result bool, secrets *redact.Secrets) *HTTPError {
 	if result || more || len(body) > maxErrorScanBytes {
 		return &HTTPError{StatusCode: status, result: result}
@@ -654,21 +663,47 @@ func httpError(status int, body []byte, more, result bool, secrets *redact.Secre
 	// The excerpt is cleaned text, which joins up what the body splits with
 	// characters cleanText removes (the NULs of UTF-16, a CR LF every few
 	// characters), so look through the body both as received and cleaned.
-	if readsLikeJSONRPC(body) || readsLikeJSONRPC([]byte(cleanText(string(body)))) {
+	raw := string(body)
+	if readsLikeJSONRPC(body) || readsLikeJSONRPC([]byte(cleanText(raw))) {
 		return &HTTPError{StatusCode: status}
 	}
-	cut := false
-	if keep := errorBodyKeep(secrets); len(body) > keep {
-		body, cut = body[:keep], true
-	}
-	// Scrubbed before and after removing control characters: a secret the
-	// server split with one would otherwise be joined up again. Where the body
-	// was cut, possibly inside a secret, its end is dropped.
-	text := secrets.ScrubPrefix(string(body), cut, cleanText)
+	// The whole body is scrubbed, and only then cut, so that no secret or
+	// run of hex digits is cut in two; scrubbed before and after removing
+	// control characters, since a secret the server split with one would
+	// otherwise be joined up again.
+	text := redactHexRuns(secrets.Scrub(cleanText(secrets.Scrub(raw))))
 	if len(text) > maxErrorBodyBytes {
 		text = strings.ToValidUTF8(text[:maxErrorBodyBytes], "")
 	}
 	return &HTTPError{StatusCode: status, Body: strings.TrimSpace(text)}
+}
+
+// redactHexRuns returns s with every run of minHexRunDigits or more hex
+// digits replaced by redact.Replacement.
+func redactHexRuns(s string) string {
+	var b strings.Builder
+	done, run := 0, 0 // s[:done] is in b; s[i-run:i] are hex digits
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) && isHexDigit(s[i]) {
+			run++
+			continue
+		}
+		if run >= minHexRunDigits {
+			b.WriteString(s[done : i-run])
+			b.WriteString(redact.Replacement)
+			done = i
+		}
+		run = 0
+	}
+	if done == 0 {
+		return s
+	}
+	b.WriteString(s[done:])
+	return b.String()
+}
+
+func isHexDigit(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }
 
 // readsLikeJSONRPC reports whether body may hold a JSON-RPC answer or
