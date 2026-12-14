@@ -70,6 +70,12 @@ const (
 	// *HTTPError keeps.
 	maxErrorBodyBytes = 512
 
+	// maxErrorScanBytes is the longest body an *HTTPError keeps an excerpt
+	// of. httpError looks through the whole of such a body for JSON-RPC (see
+	// readsLikeJSONRPC), and through none of a longer one, so that the work a
+	// failed call costs does not grow with what the server sends.
+	maxErrorScanBytes = 64 << 10
+
 	// maxDecodeErrorBytes bounds the text of an error decoding a result,
 	// which may quote the daemon's answer.
 	maxDecodeErrorBytes = 1024
@@ -154,7 +160,9 @@ type HTTPError struct {
 	// member name right after a quote. That is the daemon's output or the
 	// client's request, which can carry credentials the client cannot know,
 	// such as the token auth.request answers with or the key in hex that
-	// keys.import sends.
+	// keys.import sends. Body is empty too for a body over 64 KiB, or one
+	// that could not be read to its end: the client does not look through
+	// such a body for JSON-RPC.
 	Body string
 	// result reports that the response was a JSON-RPC answer with a result,
 	// refused only because its status is not 2xx.
@@ -379,18 +387,18 @@ func (c *Client) CallStream(ctx context.Context, method string, params any, deco
 	defer func() { _ = resp.Body.Close() }()
 
 	// Keep the start of the body so a response that is not JSON-RPC can be
-	// reported as an *HTTPError, as Call does, and a byte more, which tells
-	// httpError the body goes on past what it keeps.
-	head := &prefixRecorder{limit: errorBodyKeep(secrets) + 1}
+	// reported as an *HTTPError, as Call does: as much as httpError looks
+	// through, and a byte more, which tells it the body is longer.
+	head := &prefixRecorder{limit: maxErrorScanBytes + 1}
 	body := &valueLimiter{r: io.TeeReader(resp.Body, head), max: c.maxResponseBytes}
 	dec := json.NewDecoder(body)
 	body.dec = dec
 	// notJSONRPC reports the response as an *HTTPError; result reports that
 	// it was a JSON-RPC answer with a result, refused for its status. The
 	// decoder stops reading where the document went wrong (or ended), which
-	// may be inside a secret the body echoes: read the rest of what httpError
-	// keeps first, so that it finds that secret whole, or learns the body was
-	// cut.
+	// may come before a JSON-RPC member, or inside a secret the body echoes:
+	// read the rest of what httpError looks through first, so that it sees
+	// the body whole, or learns that it is longer or was cut.
 	notJSONRPC := func(result bool) error {
 		_, err := io.CopyN(head, resp.Body, int64(head.limit-head.buf.Len()))
 		return fmt.Errorf("%s: %w", method, httpError(resp.StatusCode, head.buf.Bytes(), err != io.EOF, result, secrets))
@@ -631,18 +639,23 @@ func errorBodyKeep(secrets *redact.Secrets) int { return maxErrorBodyBytes + sec
 // such a body is the daemon's output or the client's request, and can carry
 // credentials the client cannot know to redact, such as the token
 // auth.request answers with or the key in hex that keys.import sends. Its
-// status says enough.
+// status says enough. A JSON-RPC member can come after such a credential, so
+// httpError looks through the whole body, not only what an excerpt keeps. So
+// that a server cannot make that cost seconds of CPU per call, a body longer
+// than maxErrorScanBytes, or not read to its end, is not looked through, and
+// keeps no excerpt.
 func httpError(status int, body []byte, more, result bool, secrets *redact.Secrets) *HTTPError {
-	if result || readsLikeJSONRPC(body) {
+	if result || more || len(body) > maxErrorScanBytes || readsLikeJSONRPC(body) {
 		return &HTTPError{StatusCode: status, result: result}
 	}
+	cut := false
 	if keep := errorBodyKeep(secrets); len(body) > keep {
-		body, more = body[:keep], true
+		body, cut = body[:keep], true
 	}
 	// Scrubbed before and after removing control characters: a secret the
 	// server split with one would otherwise be joined up again. Where the body
 	// was cut, possibly inside a secret, its end is dropped.
-	text := secrets.ScrubPrefix(string(body), more, cleanText)
+	text := secrets.ScrubPrefix(string(body), cut, cleanText)
 	if len(text) > maxErrorBodyBytes {
 		text = strings.ToValidUTF8(text[:maxErrorBodyBytes], "")
 	}

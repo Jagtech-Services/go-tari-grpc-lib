@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1310,5 +1311,74 @@ func TestAnswerBodiesAreNotQuoted(t *testing.T) {
 	var httpErr *HTTPError
 	if !errors.As(err, &httpErr) || httpErr.Body != "<html>502 Bad Gateway</html>" {
 		t.Errorf("proxy page: %v, Body %q", err, httpErr.Body)
+	}
+}
+
+// TestLongErrorBodiesAreNotQuoted: an *HTTPError quotes only a body it has
+// looked through whole for JSON-RPC, which is at most maxErrorScanBytes long,
+// through Call and CallStream alike. A JSON-RPC member anywhere in that body
+// means no excerpt, and so does a longer body, in which one could come later.
+func TestLongErrorBodiesAreNotQuoted(t *testing.T) {
+	const page = "<html>502 Bad Gateway</html>"
+	// padded is page, spaces and tail, n bytes in all.
+	padded := func(n int, tail string) string {
+		return page + strings.Repeat(" ", n-len(page)-len(tail)) + tail
+	}
+	for _, tc := range []struct {
+		name   string
+		body   string
+		quoted bool
+	}{
+		{"at the limit", padded(maxErrorScanBytes, ""), true},
+		{"a byte over the limit", padded(maxErrorScanBytes+1, ""), false},
+		{"far over the limit", padded(8<<20, ""), false},
+		{"a member at the end of the limit", padded(maxErrorScanBytes, `"params`), false},
+		{"a member past the limit", padded(maxErrorScanBytes+len(`"params`), `"params`), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := server(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			var got []int
+			for i, err := range []error{
+				c.Call(context.Background(), "m", nil, nil),
+				c.CallStream(context.Background(), "m", nil, listUtxos(&got)),
+			} {
+				var httpErr *HTTPError
+				if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusBadGateway {
+					t.Fatalf("call %d: error %v, want an *HTTPError with status 502", i, err)
+				}
+				want := ""
+				if tc.quoted {
+					want = page
+				}
+				if httpErr.Body != want {
+					t.Errorf("call %d: Body = %q, want %q", i, httpErr.Body, want)
+				}
+			}
+		})
+	}
+}
+
+// TestErrorBodyScanIsBounded: what httpError does with a body is bounded by
+// maxErrorScanBytes, however long the body (Call reads one of up to
+// DefaultMaxResponseBytes whole), so that a server answering each call with
+// a 64 MiB error page cannot cost the caller seconds of CPU after the read,
+// where the call's deadline cannot stop it. It is measured in memory
+// allocated, not in time, so that the test does not depend on the machine or
+// its load: the check copies what it looks through, to lower case.
+func TestErrorBodyScanIsBounded(t *testing.T) {
+	const line = "<p>Internal Server Error</p>\n"
+	body := []byte(strings.Repeat(line, DefaultMaxResponseBytes/len(line)))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	httpErr := httpError(http.StatusInternalServerError, body, false, false, nil)
+	runtime.ReadMemStats(&after)
+	if httpErr.Body != "" {
+		t.Errorf("Body = %.40q..., want none for a %d-byte body", httpErr.Body, len(body))
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 4*maxErrorScanBytes {
+		t.Errorf("httpError allocated %d bytes for a %d-byte body, want at most %d", n, len(body), 4*maxErrorScanBytes)
 	}
 }
