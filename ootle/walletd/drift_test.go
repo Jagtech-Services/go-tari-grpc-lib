@@ -156,7 +156,11 @@ var upstreamDeps = []drift.Dep{
 	// What a fee-intent commit can hold: the instructions the network
 	// allows in a fee intent, and the wallet's merged stealth transfer,
 	// which puts a whole payment there and leaves the main intent empty.
+	// StealthTransferApi::transfer decides which transfers are merged: its
+	// merge_candidate check (no fee swap, the resource is native XTR) and
+	// the fallback to a separate fee statement after input selection.
 	{Ref: drift.Ref{Path: "crates/transaction/src/v1/instruction.rs", Name: "fn:is_allowed_in_fee_intent"}, Review: feeIntentReview},
+	{Ref: drift.Ref{Path: stealthTransferAPIRS, Name: "fn:transfer"}, Review: feeIntentReview},
 	{Ref: drift.Ref{Path: stealthTransferAPIRS, Name: "fn:merged_statement_fits_credit"}, Review: feeIntentReview},
 	{Ref: drift.Ref{Path: stealthTransferAPIRS, Name: "fn:generate_transfer_transaction"}, Review: feeIntentReview},
 	{Ref: drift.Ref{Path: stealthTransferAPIRS, Name: "fn:generate_merged_transfer_transaction"}, Review: feeIntentReview},

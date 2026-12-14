@@ -86,8 +86,9 @@ const (
 	// included, and leaves the main intent empty, when it merges the
 	// transfer with its fee: a transfer of native XTR without a fee swap
 	// whose inputs and outputs fit the fee intent's free compute grace
-	// (upstream crates/wallet/sdk/src/apis/stealth_transfer/api.rs:
-	// merge_candidate, merged_statement_fits_credit and
+	// (upstream crates/wallet/sdk/src/apis/stealth_transfer/api.rs: the
+	// merge_candidate check in StealthTransferApi::transfer,
+	// merged_statement_fits_credit and
 	// generate_merged_transfer_transaction). Whether a transfer is merged is
 	// decided after its inputs are selected, and no field of the request or
 	// the response says which shape was sent. Read what the fee intent

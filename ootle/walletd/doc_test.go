@@ -154,7 +154,7 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		// A fee-intent commit does not prove that a payment was not made:
 		// the wallet merges a native-XTR stealth transfer into the fee
 		// intent, payments included, and leaves the main intent empty.
-		{"R3-FEE-INTENT", "OutcomeOnlyFeeAccepted", []string{"this does not prove that a payment was not made", "is_allowed_in_fee_intent", "generate_merged_transfer_transaction", "decided after its inputs are selected", "no field of the request or the response says which shape was sent", "Result.Result.Diff", "do not send it again until then"}},
+		{"R3-FEE-INTENT", "OutcomeOnlyFeeAccepted", []string{"this does not prove that a payment was not made", "is_allowed_in_fee_intent", "generate_merged_transfer_transaction", "merge_candidate check in StealthTransferApi::transfer", "decided after its inputs are selected", "no field of the request or the response says which shape was sent", "Result.Result.Diff", "do not send it again until then"}},
 		{"R3-FEE-INTENT", "StatusOnlyFeeAccepted", []string{"this does not prove that a payment was not made", "see OutcomeOnlyFeeAccepted"}},
 		{"R3-FEE-INTENT", "ResultAcceptFeeRejectRest", []string{"The fee intent may hold more than the fee", "see OutcomeOnlyFeeAccepted"}},
 		{"R3-FEE-INTENT", "TransactionResult.Diff", []string{"which may include payments"}},
