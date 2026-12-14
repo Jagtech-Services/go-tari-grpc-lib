@@ -2,6 +2,8 @@ package ootle
 
 import (
 	"fmt"
+
+	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle/internal/redact"
 )
 
 // Network is a Tari network, upstream crates/ootle_network Network. Its value
@@ -162,11 +164,14 @@ func asciiLower(s string) string {
 }
 
 // quoteShort quotes s for an error message, truncated so that an error never
-// carries a large input.
+// carries a large input. s may be text a server chose (an indexer's network
+// name, a memo's kind), so anything shaped like a token the wallet daemon
+// issues is replaced by "[redacted]", after the cut: a token cut short keeps
+// the start it is recognised by.
 func quoteShort(s string) string {
 	const max = 32
 	if len(s) > max {
-		return fmt.Sprintf("%q...", s[:max])
+		return fmt.Sprintf("%q...", (*redact.Secrets)(nil).Scrub(s[:max]))
 	}
-	return fmt.Sprintf("%q", s)
+	return fmt.Sprintf("%q", (*redact.Secrets)(nil).Scrub(s))
 }

@@ -52,3 +52,20 @@ func TestIdentityNetwork(t *testing.T) {
 		}
 	}
 }
+
+// TestIdentityNamesAreRedacted: the names in a protocol version are text the
+// node chose, so the error that quotes one replaces anything shaped like a
+// token the wallet daemon issues, also one that the cut at 32 bytes splits.
+func TestIdentityNamesAreRedacted(t *testing.T) {
+	const secret = "s3cr3tT0kenBody"
+	for _, v := range []string{
+		"/tw_" + secret + "/esmeralda/0.0.1",
+		"/tari/tc_" + secret + "/0.0.1",
+		"/tari/" + strings.Repeat("x", 20) + "-tw_" + secret + secret + "/0.0.1",
+	} {
+		_, err := GetIdentityResponse{ProtocolVersion: v}.Network()
+		if err == nil || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "[redacted]") {
+			t.Errorf("%q: %v", v, err)
+		}
+	}
+}

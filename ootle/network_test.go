@@ -2,6 +2,7 @@ package ootle
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -167,5 +168,25 @@ func TestNetworkJSON(t *testing.T) {
 	}
 	if _, err := json.Marshal(wrapper{Network(0x99)}); err == nil {
 		t.Error("Marshal(invalid network) succeeded")
+	}
+}
+
+// TestUnknownNamesAreRedacted: a network name or memo kind may be text a
+// server chose (an indexer's /info, a payer's memo), so the error that quotes
+// it replaces anything shaped like a token the wallet daemon issues, also one
+// that the cut at 32 bytes splits.
+func TestUnknownNamesAreRedacted(t *testing.T) {
+	const secret = "s3cr3tT0kenBody"
+	for _, s := range []string{"tw_" + secret, "esmeralda tc_" + secret, strings.Repeat("x", 12) + " tw_" + secret + secret} {
+		_, err1 := ParseNetwork(s)
+		var n Network
+		err2 := n.UnmarshalText([]byte(s))
+		var m Memo
+		err3 := m.UnmarshalJSON([]byte(`{` + strconv.Quote(s) + `:"x"}`))
+		for i, err := range []error{err1, err2, err3} {
+			if err == nil || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "[redacted]") {
+				t.Errorf("%q, error %d: %v", s, i+1, err)
+			}
+		}
 	}
 }

@@ -446,3 +446,21 @@ func TestParseComponentAddressOrName(t *testing.T) {
 		}
 	}
 }
+
+// TestWalletInfoErrorsAreRedacted: the version and network the daemon
+// reports are text it chose, so the errors that quote them replace anything
+// shaped like a token the wallet daemon issues, also one that a cut splits.
+func TestWalletInfoErrorsAreRedacted(t *testing.T) {
+	const secret = "s3cr3tT0kenBody"
+	for _, info := range []WalletGetInfoResponse{
+		{Version: "0.58.0-tw_" + secret, Network: "esmeralda tc_" + secret, NetworkByte: 0x26},
+		{Version: "0.58.0-" + strings.Repeat("x", 46) + "-tw_" + secret + secret, Network: strings.Repeat("x", 20) + "-tw_" + secret + secret, NetworkByte: 0x26},
+	} {
+		if err := info.CheckCompatible(); !errors.Is(err, ErrIncompatibleVersion) || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "[redacted]") {
+			t.Errorf("CheckCompatible(%q) = %v", info.Version, err)
+		}
+		if _, err := info.NetworkID(); err == nil || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "[redacted]") {
+			t.Errorf("NetworkID(%q) = %v", info.Network, err)
+		}
+	}
+}

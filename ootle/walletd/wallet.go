@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle"
+	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle/internal/redact"
 )
 
 func init() {
@@ -43,9 +45,21 @@ func (r WalletGetInfoResponse) NetworkID() (ootle.Network, error) {
 		return 0, fmt.Errorf("walletd: wallet.get_info: %w", trimPrefix(err))
 	}
 	if !strings.EqualFold(n.String(), r.Network) {
-		return 0, fmt.Errorf("walletd: wallet.get_info: network %q does not match network byte 0x%02x", r.Network, r.NetworkByte)
+		return 0, fmt.Errorf("walletd: wallet.get_info: network %s does not match network byte 0x%02x", quoteReported(r.Network), r.NetworkByte)
 	}
 	return n, nil
+}
+
+// quoteReported quotes text the daemon reported for an error message, cut so
+// that an error never carries a long input, and with anything shaped like a
+// token the wallet daemon issues replaced by "[redacted]", after the cut: a
+// token cut short keeps the start it is recognised by.
+func quoteReported(s string) string {
+	const max = 32
+	if len(s) > max {
+		return strconv.Quote((*redact.Secrets)(nil).Scrub(strings.ToValidUTF8(s[:max], ""))) + "..."
+	}
+	return strconv.Quote((*redact.Secrets)(nil).Scrub(s))
 }
 
 // CheckCompatible reports whether the daemon's version has the major and

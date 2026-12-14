@@ -28,3 +28,22 @@ func TestCheckVersion(t *testing.T) {
 		t.Errorf("CheckVersion(long) = %q", err)
 	}
 }
+
+// TestCheckVersionRedactsTokens: the version is text a server chose, and the
+// error may be logged, so it replaces anything shaped like a token the wallet
+// daemon issues, also one that the cut at 64 bytes splits.
+func TestCheckVersionRedactsTokens(t *testing.T) {
+	const secret = "s3cr3tT0kenBody"
+	for _, v := range []string{
+		"0.58.0-tw_" + secret,
+		"tc_" + secret,
+		"0.58.0+eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI" + secret + ".c2lnbmF0dXJl",
+		// The token starts 10 bytes before the cut.
+		"0.58.0-" + strings.Repeat("x", 46) + "-tw_" + secret + secret,
+	} {
+		err := CheckVersion(v)
+		if err == nil || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "[redacted]") || !strings.HasSuffix(err.Error(), "want 0.57.x") {
+			t.Errorf("CheckVersion(%q) = %v", v, err)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle"
+	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle/internal/redact"
 )
 
 // Network returns the network the node takes part in, read from
@@ -59,11 +60,13 @@ func isSwarmVersion(s string) bool {
 }
 
 // quoteName quotes a name the node sent for an error message, cut so that an
-// error never carries a long input.
+// error never carries a long input, and with anything shaped like a token the
+// wallet daemon issues replaced by "[redacted]", after the cut: a token cut
+// short keeps the start it is recognised by.
 func quoteName(s string) string {
 	const max = 32
 	if len(s) > max {
-		return strconv.Quote(strings.ToValidUTF8(s[:max], "")) + "..."
+		return strconv.Quote((*redact.Secrets)(nil).Scrub(strings.ToValidUTF8(s[:max], ""))) + "..."
 	}
-	return strconv.Quote(s)
+	return strconv.Quote((*redact.Secrets)(nil).Scrub(s))
 }

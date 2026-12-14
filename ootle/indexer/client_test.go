@@ -532,6 +532,54 @@ func TestCheckCompatible(t *testing.T) {
 	}
 }
 
+// TestVersionErrorsAreRedacted: the version and network an indexer reports
+// are text it chose, so the errors that quote them replace anything shaped
+// like a token the wallet daemon issues, also one that a cut splits, and
+// VerifyNetwork's the client's own secrets too.
+func TestVersionErrorsAreRedacted(t *testing.T) {
+	const secret = "s3cr3tT0kenBody"
+	err := (&GetIndexerInfoResponse{Version: "0.58.0-tw_" + secret}).CheckCompatible()
+	if !errors.Is(err, ErrIncompatibleVersion) || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "[redacted]") {
+		t.Errorf("CheckCompatible: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		version, network string
+		want             error
+	}{
+		"version":     {"0.40.2-tw_" + secret, "esmeralda", ErrIncompatibleVersion},
+		"version cut": {"0.40.2-" + strings.Repeat("x", 46) + "-tw_" + secret + secret, "esmeralda", ErrIncompatibleVersion},
+		"network":     {"0.57.0", "tw_" + secret, ErrInvalidResponse},
+		"network cut": {"0.57.0", strings.Repeat("x", 20) + "-tc_" + secret + secret, ErrInvalidResponse},
+	} {
+		body, err := json.Marshal(map[string]any{"version": tc.version, "network": tc.network, "network_byte": 38})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _ := fakeIndexer(t, 200, "application/json", body)
+		_, err = c.VerifyNetwork(context.Background(), ootle.Esmeralda)
+		if !errors.Is(err, tc.want) || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "[redacted]") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// A version that echoes the request's path, which holds a token, also
+	// where the cut at 64 bytes splits it.
+	const pathToken = "tok3nSECRETpath"
+	for _, lead := range []string{"0.40.2 ", "0.40.2 " + strings.Repeat("x", 50)} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"version":"`+lead+r.URL.Path+`","network":"esmeralda","network_byte":38}`)
+		}))
+		c, err := New(srv.URL + "/" + pathToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.VerifyNetwork(context.Background(), ootle.Esmeralda)
+		srv.Close()
+		if !errors.Is(err, ErrIncompatibleVersion) || strings.Contains(err.Error(), "tok3n") || !strings.Contains(err.Error(), "[redac") {
+			t.Errorf("path echoed after %d bytes: %v", len(lead), err)
+		}
+	}
+}
+
 // TestVerifyNetworkPassesANewerIndexer pins what VerifyNetwork does not do,
 // with production decoding (unknown members skipped): a newer indexer whose
 // /info has v0.57.0's members and more passes, and only CheckCompatible

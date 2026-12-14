@@ -210,12 +210,31 @@ func (c *Client) VerifyNetwork(ctx context.Context, want ootle.Network) (*GetInd
 	if err := decodeResponse(raw, &info); err != nil {
 		version := "no version"
 		if id.Version != nil {
-			version = "version " + strconv.Quote(truncate(*id.Version))
+			version = "version " + c.quoteReported(*id.Version)
 		}
 		return nil, opErrorf(op, "%w (indexer reports %s; this package reads tari-ootle %s): %w",
 			ErrIncompatibleVersion, version, ootle.UpstreamVersion, err)
 	}
 	return &info, nil
+}
+
+// quoteReported quotes text the indexer chose for an error message: at most
+// 64 bytes of it, with the client's secrets and anything shaped like a token
+// the wallet daemon issues replaced by "[redacted]". It scrubs before it cuts,
+// so that no secret is cut in two, and no more of s than it keeps and the
+// longest secret, so that a long s costs little.
+func (c *Client) quoteReported(s string) string {
+	const max = 64
+	window := max + c.secrets.Longest()
+	cut := len(s) > window
+	if cut {
+		s = s[:window]
+	}
+	s = c.secrets.ScrubPrefix(s, cut, func(s string) string { return s })
+	if len(s) > max {
+		s = strings.ToValidUTF8(s[:max], "") + "..."
+	}
+	return strconv.Quote(s)
 }
 
 // GetEpochManagerStats calls GET /epoch-manager/stats.
