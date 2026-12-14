@@ -467,8 +467,10 @@ func TestHealth(t *testing.T) {
 
 func TestVerifyNetwork(t *testing.T) {
 	c, _ := fakeIndexer(t, 200, "application/json", fixture(t, "info.json"))
-	if _, err := c.VerifyNetwork(context.Background(), ootle.Esmeralda); err != nil {
+	if info, err := c.VerifyNetwork(context.Background(), ootle.Esmeralda); err != nil {
 		t.Error(err)
+	} else if err := info.CheckCompatible(); err != nil {
+		t.Errorf("CheckCompatible on the v0.57.0 /info (version %q): %v", info.Version, err)
 	}
 	if _, err := c.VerifyNetwork(context.Background(), ootle.MainNet); !errors.Is(err, ErrNetworkMismatch) {
 		t.Errorf("mainnet: %v", err)
@@ -510,6 +512,45 @@ func TestVerifyNetwork(t *testing.T) {
 	c, _ = fakeIndexer(t, 200, "application/json", bad)
 	if _, err := c.GetNetwork(context.Background()); !errors.Is(err, ErrNetworkMismatch) {
 		t.Errorf("inconsistent network byte: %v", err)
+	}
+}
+
+// TestCheckCompatible: the version the indexer reports ("0.57.0", without the
+// v of ootle.UpstreamVersion) passes for any patch release of the minor
+// release this package mirrors, and nothing else does.
+func TestCheckCompatible(t *testing.T) {
+	for _, v := range []string{"0.57.0", "v0.57.3", "0.57.1-rc.1"} {
+		if err := (&GetIndexerInfoResponse{Version: v}).CheckCompatible(); err != nil {
+			t.Errorf("CheckCompatible(%q) = %v", v, err)
+		}
+	}
+	for _, v := range []string{"0.58.0", "1.57.0", "0.56.9", "garbage", ""} {
+		err := (&GetIndexerInfoResponse{Version: v}).CheckCompatible()
+		if !errors.Is(err, ErrIncompatibleVersion) || !strings.Contains(err.Error(), "indexer reports version "+strconv.Quote(v)+", want 0.57.x") {
+			t.Errorf("CheckCompatible(%q) = %v", v, err)
+		}
+	}
+}
+
+// TestVerifyNetworkPassesANewerIndexer pins what VerifyNetwork does not do,
+// with production decoding (unknown members skipped): a newer indexer whose
+// /info has v0.57.0's members and more passes, and only CheckCompatible
+// tells it apart.
+func TestVerifyNetworkPassesANewerIndexer(t *testing.T) {
+	rejectUnknownFields.Store(false)
+	defer rejectUnknownFields.Store(true)
+	newer := bytes.Replace(fixture(t, "info.json"), []byte(`"version":"0.57.0"`), []byte(`"version":"0.58.0"`), 1)
+	newer = bytes.Replace(newer, []byte(`{`), []byte(`{"finality_flags":{"settled":true},`), 1)
+	if !bytes.Contains(newer, []byte(`"version":"0.58.0"`)) {
+		t.Fatal("the fixture's version was not replaced")
+	}
+	c, _ := fakeIndexer(t, 200, "application/json", newer)
+	info, err := c.VerifyNetwork(context.Background(), ootle.Esmeralda)
+	if err != nil {
+		t.Fatalf("VerifyNetwork on a newer indexer: %v", err)
+	}
+	if err := info.CheckCompatible(); !errors.Is(err, ErrIncompatibleVersion) || !strings.Contains(err.Error(), `"0.58.0"`) {
+		t.Errorf("CheckCompatible on 0.58.0: %v", err)
 	}
 }
 

@@ -138,8 +138,9 @@ func (c *Client) GetIdentity(ctx context.Context) (*GetIdentityResponse, error) 
 //
 // It needs the v0.57.0 shape of /info: an older indexer lacks required
 // members (utxo_tombstone_horizons, for one), and its answer fails with
-// ErrInvalidResponse. VerifyNetwork tells an indexer of another version
-// apart.
+// ErrInvalidResponse; VerifyNetwork reports such an indexer with
+// ErrIncompatibleVersion. CheckCompatible on the result checks the version
+// the indexer reports.
 func (c *Client) GetInfo(ctx context.Context) (*GetIndexerInfoResponse, error) {
 	var out GetIndexerInfoResponse
 	if err := c.get(ctx, "GET /info", "/info", nil, &out); err != nil {
@@ -159,12 +160,19 @@ func (c *Client) GetInfo(ctx context.Context) (*GetIndexerInfoResponse, error) {
 // and ErrIncompatibleVersion, naming the version it reports: this package's
 // other methods would not decode its answers either.
 //
-// It does not compare versions: a newer indexer whose /info still has
-// v0.57.0's members passes, and a route whose answer changed then fails on
-// its own with ErrInvalidResponse. To warn about such an indexer, compare
-// the returned Version with ootle.UpstreamVersion. An indexer swapped behind
-// the same URL is not noticed after the call: a long-running client that
-// must not mix networks calls VerifyNetwork again from time to time.
+// It does not compare versions: an indexer of another release whose /info
+// still decodes passes, and its other answers are read as v0.57.0's. An
+// answer that lost or renamed a required member, retyped a member or holds
+// an unknown enum variant then fails with ErrInvalidResponse, but added
+// members are skipped, a lost or renamed optional member reads as absent,
+// and a member whose meaning changed is read as before: none of these is
+// detected. Call CheckCompatible on the returned info, which accepts any
+// patch release of ootle.UpstreamVersion's minor release. A client that
+// moves funds should refuse, or alert on, an indexer it rejects, until this
+// package's drift check (scripts/check-ootle-drift.sh) has been run against
+// that release. An indexer swapped behind the same URL is not noticed after
+// the call: a long-running client that must not mix networks calls
+// VerifyNetwork again from time to time.
 func (c *Client) VerifyNetwork(ctx context.Context, want ootle.Network) (*GetIndexerInfoResponse, error) {
 	const op = "GET /info"
 	resp, err := c.send(ctx, request{op: op, method: http.MethodGet, path: "/info"})

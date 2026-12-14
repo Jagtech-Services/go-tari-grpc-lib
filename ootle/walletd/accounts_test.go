@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -324,6 +325,9 @@ func TestWalletInfo(t *testing.T) {
 		err = info.CheckCompatible()
 		if (err == nil) != tc.compatible || (err != nil && !errors.Is(err, ErrIncompatibleVersion)) {
 			t.Errorf("%s: CheckCompatible = %v", tc.result, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "daemon reports version "+strconv.Quote(info.Version)+", want 0.57.x") {
+			t.Errorf("%s: CheckCompatible = %q, want it to name the version", tc.result, err)
 		}
 		if call := f.Calls()[0]; call.Auth != "" || compactJSON(t, call.Params) != `{}` {
 			t.Errorf("call = %+v", call)

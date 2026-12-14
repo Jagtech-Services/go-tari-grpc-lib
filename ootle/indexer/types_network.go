@@ -78,6 +78,21 @@ func (r *GetIndexerInfoResponse) CheckNetwork(want ootle.Network) error {
 	return nil
 }
 
+// CheckCompatible returns an error wrapping ErrIncompatibleVersion unless the
+// indexer's Version has the major and minor version of
+// ootle.UpstreamVersion, the release whose wire formats this package mirrors:
+// the indexer's 0.x minor releases change them, and any patch release of the
+// same minor release passes (see ootle.CheckVersion). The indexer reports
+// its version without a leading v ("0.57.0"), so compare with this rather
+// than with ootle.UpstreamVersion ("v0.57.0") directly. VerifyNetwork does
+// not call it.
+func (r *GetIndexerInfoResponse) CheckCompatible() error {
+	if err := ootle.CheckVersion(r.Version); err != nil {
+		return fmt.Errorf("%w: indexer reports %w", ErrIncompatibleVersion, err)
+	}
+	return nil
+}
+
 func checkNetworkByte(n ootle.Network, b uint8) error {
 	if n.Byte() != b {
 		return fmt.Errorf("%w: network %s but network_byte 0x%02x", ErrNetworkMismatch, n, b)

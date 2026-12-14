@@ -56,7 +56,8 @@
 //     ErrInvalidResponse or ErrResponseTooLarge. Retrying will not help; the
 //     server is misconfigured, hostile or another version.
 //   - The server is the wrong one: ErrNetworkMismatch, or
-//     ErrIncompatibleVersion from VerifyNetwork.
+//     ErrIncompatibleVersion from VerifyNetwork or
+//     GetIndexerInfoResponse.CheckCompatible.
 //   - A stream stopped: ErrStreamEnded or ErrStreamIdle.
 //   - Anything else is a transport failure (DNS, connection refused or
 //     reset, TLS): transient, and it says nothing about the thing asked for.
@@ -107,4 +108,8 @@
 // GetInfo checks that the indexer's network and network byte agree;
 // VerifyNetwork also checks the network is the one the caller expects, and
 // that the indexer serves the /info shape of the version this package reads.
+// Neither compares versions: an indexer of another release whose answers
+// still decode is read as v0.57.0, and what it added or changed the meaning
+// of is not detected. GetIndexerInfoResponse.CheckCompatible checks the
+// release.
 package indexer

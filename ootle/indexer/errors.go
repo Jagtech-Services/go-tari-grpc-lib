@@ -115,10 +115,12 @@ var ErrInvalidRequest = errors.New("indexer: invalid request")
 // indexer serves a different network than the caller expects.
 var ErrNetworkMismatch = errors.New("indexer: network mismatch")
 
-// ErrIncompatibleVersion is wrapped, together with ErrInvalidResponse, into
-// the error of VerifyNetwork when the indexer serves the expected network
-// but its /info does not have the shape of the tari-ootle version this
-// package mirrors (ootle.UpstreamVersion): it runs another version.
+// ErrIncompatibleVersion is wrapped into the error of
+// GetIndexerInfoResponse.CheckCompatible when the indexer runs another minor
+// release than the tari-ootle release this package mirrors
+// (ootle.UpstreamVersion), and, together with ErrInvalidResponse, into the
+// error of VerifyNetwork when the indexer serves the expected network but its
+// /info does not have that release's shape: it runs another version.
 var ErrIncompatibleVersion = errors.New("indexer: indexer version is not the one this package reads")
 
 // ErrStreamEnded is wrapped into the error of a streaming call whose stream

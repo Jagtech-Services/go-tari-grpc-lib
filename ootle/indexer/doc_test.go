@@ -157,6 +157,21 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		}},
 		// Event ids must increase.
 		{"NODES-3", "Client.StreamTransactionEvents", []string{"its id must be greater than", "decreasing id is never delivered"}},
+		// VerifyNetwork does not compare versions, and decoding does not
+		// detect what a newer indexer added or changed the meaning of; the
+		// version it reports has no v, so CheckCompatible compares it.
+		{"R4-VERSION", "Client.VerifyNetwork", []string{
+			"It does not compare versions",
+			"added\nmembers are skipped, a lost or renamed optional member reads as absent,\nand a member whose meaning changed is read as before: none of these is\ndetected",
+			"Call CheckCompatible on the returned info",
+			"should refuse, or alert on, an indexer it rejects",
+		}},
+		{"R4-VERSION", "GetIndexerInfoResponse.CheckCompatible", []string{
+			"wrapping ErrIncompatibleVersion",
+			"without a leading v",
+			"VerifyNetwork does\nnot call it",
+		}},
+		{"R4-VERSION", "package", []string{"Neither compares versions", "GetIndexerInfoResponse.CheckCompatible checks the\n// release."}},
 	} {
 		text, ok := docs[tc.decl]
 		if !ok {
@@ -200,6 +215,11 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		// A fee-intent commit can hold the payment.
 		{"R3-FEE-INTENT", "fee-only"},
 		{"R3-FEE-INTENT", "only the fee was charged"},
+		// Decoding does not catch every change of a newer indexer, and the
+		// version it reports never equals ootle.UpstreamVersion's string.
+		{"R4-VERSION", "a route whose answer changed then fails on its own"},
+		{"R4-VERSION", "compare the returned Version with ootle.UpstreamVersion"},
+		{"R4-VERSION", "VerifyNetwork tells an indexer of another version apart"},
 	} {
 		for decl, text := range docs {
 			if strings.Contains(flat(text), flat(tc.phrase)) {

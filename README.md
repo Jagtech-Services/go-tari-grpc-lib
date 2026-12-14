@@ -116,7 +116,7 @@ default:
 
 ### Indexer and validator node
 
-`indexer.New(baseURL)` (upstream default `http://127.0.0.1:18300`) and `validatornode.New(baseURL)` take the same kind of options. Before trusting an indexer for a network, call `VerifyNetwork(ctx, ootle.MainNet)`. It also reports an indexer too old for this package as `ErrIncompatibleVersion`.
+`indexer.New(baseURL)` (upstream default `http://127.0.0.1:18300`) and `validatornode.New(baseURL)` take the same kind of options. Before trusting an indexer for a network, call `VerifyNetwork(ctx, ootle.MainNet)`. It also reports an indexer whose `/info` this package cannot read (an older release) as `ErrIncompatibleVersion`, but it does not compare versions: call `CheckCompatible()` on the info it returns, which accepts any patch release of the minor release this package mirrors, since a newer indexer's additions and changed meanings decode without error.
 
 Each client keeps one transaction state local to itself, and neither treats it as final:
 

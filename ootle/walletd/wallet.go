@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle"
@@ -51,38 +50,13 @@ func (r WalletGetInfoResponse) NetworkID() (ootle.Network, error) {
 
 // CheckCompatible reports whether the daemon's version has the major and
 // minor version of ootle.UpstreamVersion, the release whose wire formats this
-// package mirrors (the daemon's 0.x minor releases change them). The error
-// wraps ErrIncompatibleVersion.
+// package mirrors (the daemon's 0.x minor releases change them; see
+// ootle.CheckVersion). The error wraps ErrIncompatibleVersion.
 func (r WalletGetInfoResponse) CheckCompatible() error {
-	want, ok := majorMinor(ootle.UpstreamVersion)
-	if !ok {
-		return fmt.Errorf("%w: cannot read %q", ErrIncompatibleVersion, ootle.UpstreamVersion)
-	}
-	got, ok := majorMinor(r.Version)
-	if !ok {
-		return fmt.Errorf("%w: daemon reports version %q, want %d.%d.x", ErrIncompatibleVersion, r.Version, want[0], want[1])
-	}
-	if got != want {
-		return fmt.Errorf("%w: daemon is %s, want %d.%d.x", ErrIncompatibleVersion, r.Version, want[0], want[1])
+	if err := ootle.CheckVersion(r.Version); err != nil {
+		return fmt.Errorf("%w: daemon reports %w", ErrIncompatibleVersion, err)
 	}
 	return nil
-}
-
-// majorMinor reads "[v]MAJOR.MINOR[.PATCH...]".
-func majorMinor(v string) ([2]uint64, bool) {
-	parts := strings.SplitN(strings.TrimPrefix(strings.TrimSpace(v), "v"), ".", 3)
-	if len(parts) < 2 {
-		return [2]uint64{}, false
-	}
-	var out [2]uint64
-	for i := range 2 {
-		n, err := strconv.ParseUint(parts[i], 10, 64)
-		if err != nil {
-			return [2]uint64{}, false
-		}
-		out[i] = n
-	}
-	return out, true
 }
 
 // WalletInfo returns the daemon's version and network (wallet.get_info). It
