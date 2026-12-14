@@ -772,6 +772,58 @@ func leaks(text, secret string) (string, bool) {
 	return "", false
 }
 
+// TestTokenAfterAJSONEscapeIsRedacted: the raw JSON text an error keeps (an
+// error object's data, a JSON error page) can hold a token the daemon issued,
+// which the client cannot know, right after a string escape that ends in a
+// letter or digit ("\n", or "\u003d" for '='). It is redacted there too. The
+// backslashes in the bodies are literal.
+func TestTokenAfterAJSONEscapeIsRedacted(t *testing.T) {
+	const token = "tw_q83vEi8d0lKQ_-Xy1aYJcV5Vt2WkJ0fH3n9sNcR7uZM"
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+	}{
+		"error object's data": {http.StatusOK, `{"jsonrpc":"2.0","id":1,"error":{"code":401,"message":"m","data":"keys:\n` + token + `"}}`},
+		"JSON error page":     {http.StatusUnauthorized, `{"error":"rejected key\u003d` + token + `"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := server(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				writeJSON(w, tc.body)
+			})
+			var got []int
+			for i, err := range []error{
+				c.Call(context.Background(), "m", nil, nil),
+				c.CallStream(context.Background(), "m", nil, listUtxos(&got)),
+			} {
+				if err == nil {
+					t.Fatalf("call %d: no error", i)
+				}
+				text := err.Error()
+				var rpcErr *Error
+				var httpErr *HTTPError
+				switch {
+				case errors.As(err, &rpcErr):
+					if !json.Valid(rpcErr.Data) {
+						t.Errorf("call %d: Data %q is not JSON", i, rpcErr.Data)
+					}
+					text += " " + string(rpcErr.Data)
+				case errors.As(err, &httpErr):
+					text += " " + httpErr.Body
+				default:
+					t.Fatalf("call %d: error %v is neither an *Error nor an *HTTPError", i, err)
+				}
+				if piece, ok := leaks(text, token); ok {
+					t.Errorf("call %d: error leaks %q of the token: %s", i, piece, text)
+				}
+				if !strings.Contains(text, `[redacted]`) {
+					t.Errorf("call %d: error %q shows no redaction", i, text)
+				}
+			}
+		})
+	}
+}
+
 // TestSecretCutAtTheLimitDoesNotLeak: an *HTTPError keeps only the start of a
 // long body, and where it stops reading may split a secret the body echoes.
 // Text before that point which cleaning or scrubbing shortens must not pull

@@ -178,9 +178,34 @@ func TestScrubTokenShapes(t *testing.T) {
 				t.Errorf("Scrub(%q) = %q, want %q", tc.text, got, tc.want)
 			}
 		}
-		for _, keep := range []string{"they eye a jet", "keyJam", "EYJ0", "eyj0eXAi", "etc_x", "stw_x", "Tw_x", "network tw", "tc", "a tc-b"} {
+		for _, keep := range []string{"they eye a jet", "keyJam", "EYJ0", "eyj0eXAi", "etc_x", "stw_x", "Tw_x", "network tw", "tc", "a tc-b",
+			`keys:\nother`, `a\tb`, `key\u003dvalue`, `\u0027tw\u0027`, `\ntc-x`} {
 			if got := s.Scrub(keep); got != keep {
 				t.Errorf("Scrub(%q) = %q, want it kept", keep, got)
+			}
+		}
+
+		// In raw JSON text (an error object's data, a JSON error page) a
+		// token can follow a string escape that ends in a letter or digit:
+		// \n, \t and \r\n, and the \u escapes an HTML-safe encoder writes
+		// for '=', an apostrophe and a double quote. The backslashes here are
+		// literal.
+		for _, esc := range []string{`\n`, `\t`, `\r\n`, `\b`, `\f`, `\u003d`, `\u003D`, `\u0027`, `\u0022`} {
+			for _, token := range []string{jwt, apiKey, cookie} {
+				for _, text := range []string{
+					`{"data":"keys:` + esc + token + `"}`,
+					`{"error":"api_key` + esc + token + `"}`,
+					esc + token,
+					`bad key ` + esc + token + esc + ` refused`,
+				} {
+					got := s.Scrub(text)
+					if piece, ok := leak(got, token); ok {
+						t.Errorf("Scrub(%q) = %q, keeps %q of the token", text, got, piece)
+					}
+					if !strings.Contains(got, esc+Replacement) {
+						t.Errorf("Scrub(%q) = %q, want the escape kept and the token replaced", text, got)
+					}
+				}
 			}
 		}
 	}

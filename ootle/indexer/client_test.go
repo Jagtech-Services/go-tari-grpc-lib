@@ -1251,6 +1251,24 @@ func TestEchoedCredentialsAreRedacted(t *testing.T) {
 		}
 	}
 
+	// A token the wallet daemon issues, which the client cannot know, right
+	// after a string escape that ends in a letter or digit, in a JSON body
+	// that is not the indexer's own error shape and so is kept raw (the
+	// backslash is literal).
+	{
+		const apiKey = "tw_q83vEi8d0lKQ_-Xy1aYJcV5Vt2WkJ0fH3n9sNcR7uZM"
+		c, _ := fakeIndexer(t, 401, "application/json", []byte(`{"message":"rejected keys:\n`+apiKey+`"}`))
+		_, err := c.GetInfo(context.Background())
+		if se := (*StatusError)(nil); !errors.As(err, &se) || se.FromIndexer || !strings.Contains(se.Message, `\n[redacted]`) {
+			t.Errorf("token after a JSON escape: %v", err)
+		}
+		for i := 0; i+6 <= len(apiKey); i++ {
+			if strings.Contains(err.Error(), apiKey[i:i+6]) {
+				t.Fatalf("token after a JSON escape: error leaks %q: %v", apiKey[i:i+6], err)
+			}
+		}
+	}
+
 	// Short, common base path segments are kept in messages; the whole base
 	// path is still redacted.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

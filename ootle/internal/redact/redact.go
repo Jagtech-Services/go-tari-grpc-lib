@@ -100,12 +100,14 @@ func (s *Secrets) With(more ...string) *Secrets {
 // so they are recognised by their shape.
 //
 // A token starts a word: group 1, kept, is the start of the text, a character
-// that is not a letter or digit, or a percent-encoded byte ("%20eyJ..."). Its
-// run takes in the characters a caller's clean function removes (control
-// characters and invalid UTF-8, see ScrubPrefix), so a token split by one is
-// replaced whole. A token cut short keeps its prefix, so its start is
-// replaced too.
-var tokenShape = regexp.MustCompile(`(^|[^A-Za-z0-9]|%[0-9A-Fa-f]{2})` +
+// that is not a letter or digit, a percent-encoded byte ("%20eyJ..."), or a
+// JSON string escape. In raw JSON text (an error object's data, a JSON error
+// page) a token can follow an escape that ends in a letter or digit: "\n",
+// "\t", or "\u003d" for '=' as an HTML-safe encoder writes it. Its run takes
+// in the characters a caller's clean function removes (control characters
+// and invalid UTF-8, see ScrubPrefix), so a token split by one is replaced
+// whole. A token cut short keeps its prefix, so its start is replaced too.
+var tokenShape = regexp.MustCompile(`(^|[^A-Za-z0-9]|%[0-9A-Fa-f]{2}|\\[bfnrt/"\\]|\\u[0-9A-Fa-f]{4})` +
 	`(?:eyJ[A-Za-z0-9_\-\x00-\x1f\x7f-\x9f\x{FFFD}]*(?:\.[A-Za-z0-9_\-\x00-\x1f\x7f-\x9f\x{FFFD}]*){0,2}` +
 	`|t[wc]_[A-Za-z0-9_\-\x00-\x1f\x7f-\x9f\x{FFFD}]*)`)
 
