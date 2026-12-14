@@ -183,7 +183,7 @@ func TestScrubbedTransportErrorsKeepTheirMeaning(t *testing.T) {
 				}
 				var opErr *net.OpError
 				if errors.As(err, &opErr) != (tc.cause == refused) {
-					t.Errorf("call %d: errors.As(%q, *net.OpError) = %v", i, err, !(tc.cause == refused))
+					t.Errorf("call %d: errors.As(%q, *net.OpError) = %v", i, err, tc.cause != refused)
 				}
 				checkNoEndpointSecrets(t, err, pathSecret, querySecret)
 			}

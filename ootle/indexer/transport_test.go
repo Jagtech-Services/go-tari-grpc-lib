@@ -196,7 +196,7 @@ func TestScrubbedTransportErrorsKeepTheirMeaning(t *testing.T) {
 			}
 			var opErr *net.OpError
 			if errors.As(err, &opErr) != (tc.cause == refused) {
-				t.Errorf("errors.As(%q, *net.OpError) = %v", err, !(tc.cause == refused))
+				t.Errorf("errors.As(%q, *net.OpError) = %v", err, tc.cause != refused)
 			}
 			checkNoBaseSecrets(t, err, pathSecret, querySecret)
 		})
