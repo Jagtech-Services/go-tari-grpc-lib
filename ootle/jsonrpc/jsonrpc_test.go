@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io"
 	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1183,10 +1185,10 @@ func TestErrorRecordsHTTPStatus(t *testing.T) {
 
 // TestAnswerBodiesAreNotQuoted: an *HTTPError keeps no excerpt of a JSON-RPC
 // answer, nor of a body that reads like one (an answer cut short or garbled,
-// or a proxy echoing the request). Such a body can carry a secret the client
-// cannot know, here a key in hex that no scrub recognises. Each case says
-// whether its body is quoted, so the rule is pinned by the cases and not read
-// back from the code under test.
+// or a proxy echoing the request, plain or escaped). Such a body can carry a
+// secret the client cannot know, here a key in hex that no scrub recognises.
+// Each case says whether its body is quoted, so the rule is pinned by the
+// cases and not read back from the code under test.
 func TestAnswerBodiesAreNotQuoted(t *testing.T) {
 	const (
 		token = "eyJ0eXAiOiJKV1QiLCJhbGciOiJFZERTQSJ9.eyJpZCI6NDIsInBlcm1pc3Npb25zIjpbIkFkbWluIl19.c2lnbmF0dXJlLWJ5dGVz"
@@ -1196,7 +1198,7 @@ func TestAnswerBodiesAreNotQuoted(t *testing.T) {
 		key = "8f3e5b2a9c1d4e7f6a0b3c5d7e9f1a2b4c6d8e0f1a3b5c7d9e1f3a5b7c9d1e3f"
 	)
 	answer := `{"jsonrpc":"2.0","id":1,"result":{"view_secret_key":"` + key + `","token":"` + token + `"}}`
-	for _, tc := range []struct {
+	type bodyCase struct {
 		name   string
 		status int
 		body   string
@@ -1208,7 +1210,8 @@ func TestAnswerBodiesAreNotQuoted(t *testing.T) {
 		// cut: the body ends inside a value, which CallStream reports as
 		// a failed read rather than an *HTTPError.
 		cut bool
-	}{
+	}
+	cases := []bodyCase{
 		{name: "result under 502", status: http.StatusBadGateway, body: answer, result: true},
 		{name: "result under 401", status: http.StatusUnauthorized, body: answer, result: true},
 		{name: "result cut short", status: http.StatusOK, body: answer[:len(answer)-40], cut: true},
@@ -1217,7 +1220,41 @@ func TestAnswerBodiesAreNotQuoted(t *testing.T) {
 		{name: "echoed request", status: http.StatusBadGateway, echo: func(req []byte) string { return "<pre>" + string(req) + "</pre>" }},
 		{name: "token in a proxy page", status: http.StatusBadGateway, body: `<html>bad token ` + token + ` refused</html>`, quoted: true},
 		{name: "token start in a proxy page", status: http.StatusBadGateway, body: `<html>bad token ` + token[:24], quoted: true},
-	} {
+
+		// A proxy that refuses the request may embed it in its answer
+		// escaped: as a JSON string (once or twice), or in an HTML page.
+		{name: "request in a JSON string", status: http.StatusForbidden, echo: func(req []byte) string {
+			out, _ := json.Marshal(map[string]any{"message": "Forbidden", "request": map[string]string{"raw_body": string(req)}})
+			return string(out)
+		}},
+		{name: "request escaped twice", status: http.StatusForbidden, echo: func(req []byte) string {
+			once, _ := json.Marshal(string(req))
+			out, _ := json.Marshal(map[string]string{"error": "upstream refused " + string(once)})
+			return string(out)
+		}},
+		{name: "request in an html/template page", status: http.StatusForbidden, echo: func(req []byte) string {
+			var page strings.Builder
+			_ = template.Must(template.New("").Parse(`<html><pre>{{.}}</pre></html>`)).Execute(&page, string(req))
+			return page.String()
+		}},
+		{name: "request with &quot;", status: http.StatusForbidden, echo: func(req []byte) string {
+			return "<html><pre>" + strings.ReplaceAll(string(req), `"`, "&quot;") + "</pre></html>"
+		}},
+		{name: "request percent-encoded", status: http.StatusForbidden, echo: func(req []byte) string {
+			return `<html><a href="/retry?body=` + url.QueryEscape(string(req)) + `">retry</a></html>`
+		}},
+	}
+	// An answer without its jsonrpc member (garbled, or rewritten by a
+	// proxy), embedded with its quotes escaped in each form an echo may give
+	// them.
+	for _, q := range []string{`\"`, `\\\"`, `&quot;`, `&QUOT;`, `&#34;`, `&#034;`, `&#x22;`, `&#X0022;`, `\u0022`, `\x22`, `%22`, `'`, `&#39;`, `\u0027`} {
+		cases = append(cases, bodyCase{
+			name:   "answer without jsonrpc, quotes written " + q,
+			status: http.StatusBadGateway,
+			body:   `<html>upstream answered {` + q + `id` + q + `:1,` + q + `result` + q + `:{` + q + `view_secret_key` + q + `:` + q + key + q + `}}</html>`,
+		})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := server(t, func(w http.ResponseWriter, r *http.Request) {
 				body := tc.body

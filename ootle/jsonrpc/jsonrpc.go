@@ -41,6 +41,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -144,10 +145,13 @@ type HTTPError struct {
 	// "[redacted]": a proxy's error page may echo the request.
 	// Where the body was cut, its end is dropped, since a credential cut in
 	// two cannot be recognised. Body is empty for a JSON-RPC answer, and for
-	// a body that reads like JSON-RPC (it names a "jsonrpc", "result" or
-	// "params" member): that is the daemon's output or the client's request,
-	// which can carry credentials the client cannot know, such as the token
-	// auth.request answers with.
+	// a body that reads like JSON-RPC, however a proxy that embeds it has
+	// escaped its quotes (as a JSON string, as HTML, or percent-encoded): one
+	// that contains the word jsonrpc, in any case, or a result or params
+	// member name right after a quote. That is the daemon's output or the
+	// client's request, which can carry credentials the client cannot know,
+	// such as the token auth.request answers with or the key in hex that
+	// keys.import sends.
 	Body string
 	// result reports that the response was a JSON-RPC answer with a result,
 	// refused only because its status is not 2xx.
@@ -607,10 +611,12 @@ func errorBodyKeep(secrets *redact.Secrets) int { return maxErrorBodyBytes + sec
 // (or may go on) past it.
 //
 // It keeps no excerpt of a JSON-RPC answer, nor of a body that reads like one
-// (a JSON-RPC document cut short or garbled, or a proxy echoing the request):
+// (a JSON-RPC document cut short or garbled, or a proxy echoing the request,
+// plain or escaped in a JSON string or an HTML page; see readsLikeJSONRPC):
 // such a body is the daemon's output or the client's request, and can carry
 // credentials the client cannot know to redact, such as the token
-// auth.request answers with. Its status says enough.
+// auth.request answers with or the key in hex that keys.import sends. Its
+// status says enough.
 func httpError(status int, body []byte, more, result bool, secrets *redact.Secrets) *HTTPError {
 	if result || readsLikeJSONRPC(body) {
 		return &HTTPError{StatusCode: status, result: result}
@@ -628,16 +634,23 @@ func httpError(status int, body []byte, more, result bool, secrets *redact.Secre
 	return &HTTPError{StatusCode: status, Body: strings.TrimSpace(text)}
 }
 
-// readsLikeJSONRPC reports whether body names a JSON-RPC member ("jsonrpc",
-// "result", "params"): a JSON-RPC answer or request, whole or not.
+// readsLikeJSONRPC reports whether body may hold a JSON-RPC answer or
+// request, whole or not, however a proxy that embeds it has escaped it (as a
+// JSON string, at any depth, as HTML, or percent-encoded): whether it contains
+// the word jsonrpc, in any case, or a result or params member name right
+// after a quote (quotedMember).
 func readsLikeJSONRPC(body []byte) bool {
-	for _, member := range []string{`"jsonrpc"`, `"result"`, `"params"`} {
-		if bytes.Contains(body, []byte(member)) {
-			return true
-		}
-	}
-	return false
+	lower := bytes.ToLower(body)
+	return bytes.Contains(lower, []byte("jsonrpc")) || quotedMember.Match(lower)
 }
+
+// quotedMember matches, in lower-case text, a result or params member name
+// right after a double or single quote in any of these forms: the character
+// itself (which also ends a backslash escape of it, \" or \\\", at any depth),
+// a JSON or JavaScript escape (\u0022, \x22), an HTML character reference
+// (&quot;, &#34;, &#x22;, with or without leading zeros), or percent-encoding
+// (%22).
+var quotedMember = regexp.MustCompile(`(?:["']|\\u00(?:22|27)|\\x(?:22|27)|&(?:quot|apos);|&#0*(?:34|39);|&#x0*(?:22|27);|%(?:22|27))(?:result|params)`)
 
 // decodeError returns err, a failure to decode a result, with the call's
 // credentials replaced in its text and the text cut to maxDecodeErrorBytes: a
