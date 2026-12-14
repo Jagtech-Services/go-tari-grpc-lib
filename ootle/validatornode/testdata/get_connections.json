@@ -1,0 +1,35 @@
+{
+ "jsonrpc": "2.0",
+ "id": 8,
+ "result": {
+  "connections": [
+   {
+    "connection_id": "7",
+    "peer_id": "12D3L7AVBfeG5oK1fKWr9rLZf2T6Zy3sFhZw4PfJ5d6Q2nYx8Hxm",
+    "address": "/ip4/10.0.0.5/tcp/18000",
+    "direction": "Inbound",
+    "age": {
+     "secs": 63,
+     "nanos": 120000000
+    },
+    "ping_latency": {
+     "secs": 0,
+     "nanos": 15000000
+    },
+    "user_agent": "/tari/validator/0.57.0"
+   },
+   {
+    "connection_id": "9",
+    "peer_id": "12D3L7AUxJ5fk7wTmMEW9cZ1g8q2kUj3rXbN4sYv6pHa9dWeRtQ",
+    "address": "/ip4/10.0.0.6/tcp/18000",
+    "direction": "Outbound",
+    "age": {
+     "secs": 45,
+     "nanos": 0
+    },
+    "ping_latency": null,
+    "user_agent": null
+   }
+  ]
+ }
+}

@@ -1,0 +1,26 @@
+{
+  "transaction_id": "709b55bd3da0f5a838125bd0ee20c5bfdd7caba173912d4281cae816b79a201b",
+  "result": {
+    "transaction_hash": "709b55bd3da0f5a838125bd0ee20c5bfdd7caba173912d4281cae816b79a201b",
+    "events": [],
+    "logs": [],
+    "result": {
+      "Reject": {
+        "FailedToLockInputs": "substate vault_082ff5139ff184ee2a3e5c03bbf020a2805be5bc647c7fa1a169a520e2e094fd is locked by another transaction"
+      }
+    },
+    "fee_receipt": {
+      "total_fee_payment": 0,
+      "total_fees_paid": 0,
+      "total_fee_overcharge": 0,
+      "cost_breakdown": {
+        "breakdown": {}
+      },
+      "exhaust_burn": 0
+    },
+    "total_fees_required": 0
+  },
+  "status": "Rejected",
+  "final_fee": 0,
+  "timed_out": false
+}

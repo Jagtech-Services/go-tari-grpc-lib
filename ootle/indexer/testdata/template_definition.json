@@ -1,0 +1,1 @@
+{"name":"Counter","definition":{"V1":{"template_name":"Counter","tari_version":"0.57.0","functions":[{"name":"new","arguments":[],"output":"Unit","is_mut":false}]}},"code_size":48213}

@@ -1,0 +1,29 @@
+{
+ "jsonrpc": "2.0",
+ "id": 18,
+ "result": {
+  "transaction": {
+   "V1": {
+    "network": 38,
+    "fee_intent": {
+     "instructions": []
+    },
+    "main_intent": {
+     "instructions": []
+    },
+    "inputs": [],
+    "min_epoch": null,
+    "max_epoch": 11000,
+    "is_seal_signer_authorized": true,
+    "signatures": [],
+    "seal_signature": {
+     "public_key": "10780fe1b4d31f8350e4b881dccd8f8210ce056050ac6dd8cca88ca16710b044",
+     "signature": {
+      "public_nonce": "c480fe3a76f03dcdce8d7c85ac7d0001ec97b667260172709b23818c8707e503",
+      "signature": "3c6eebdcb2939ebad646a9d464874005aa979f1e575b72cd2a690289f10e5e50"
+     }
+    }
+   }
+  }
+ }
+}

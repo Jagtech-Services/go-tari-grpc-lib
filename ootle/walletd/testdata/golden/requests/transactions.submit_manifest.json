@@ -1,0 +1,20 @@
+{
+  "manifest": "fn main() {\n    let account = var![\"account\"];\n    account.deposit_all();\n}\n",
+  "variables": {
+    "account": "component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c"
+  },
+  "seal_signer_key_id": null,
+  "signing_key_ids": [
+    {
+      "Derived": {
+        "key_branch": "account",
+        "index": 1
+      }
+    }
+  ],
+  "max_fee": 2000,
+  "dry_run": false,
+  "blobs": {
+    "logo": "AGFzbQEAAAA="
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "resource": {
+    "resource_type": "Stealth",
+    "owner_rule": {
+      "ByPublicKey": "f6f89e316e6ba5f05e5250ddd4a5d3ed39dcd038cf812cc6a154b6ec0951d25f"
+    },
+    "access_rules": {
+      "mint": "AllowAll",
+      "mint_updater": "Locked",
+      "burn": "AllowAll",
+      "burn_updater": "Locked",
+      "recall": "AllowAll",
+      "recall_updater": "Locked",
+      "withdraw": "AllowAll",
+      "withdraw_updater": "Locked",
+      "deposit": "AllowAll",
+      "deposit_updater": "Locked",
+      "update_nft_data": "AllowAll",
+      "nft_data_updater": "Locked",
+      "freeze": "AllowAll",
+      "freeze_updater": "Locked",
+      "update_metadata": "AllowAll",
+      "metadata_updater": "Locked"
+    },
+    "metadata": {},
+    "total_supply": "21000000000000",
+    "view_key": "acde27f66664f298fe1920eb6b4f3c65070d85650329656f01419323bdff2f1c",
+    "auth_hook": null,
+    "divisibility": 6
+  }
+}

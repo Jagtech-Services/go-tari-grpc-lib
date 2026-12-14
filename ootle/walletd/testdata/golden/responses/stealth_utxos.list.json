@@ -1,0 +1,59 @@
+{
+  "utxos": [
+    {
+      "address": {
+        "resource_address": "resource_0101010101010101010101010101010101010101010101010101010101010101",
+        "id": "f7a4e07c2d70b435819517067ba090f93f12d133928bcdd3ee6d744cedc01138"
+      },
+      "value": "1500000",
+      "status": "Unspent",
+      "memo": {
+        "DestinationTagAndBytes": "2430643866376130652d366630622d346335332d396430652d3266316635663766316131317468616e6b7321"
+      },
+      "sender_address": null,
+      "auth": {
+        "Key": "26c6ca8d553ebf5633cad2f5becd608acb99bfade1005254aa59bc4fc372985a"
+      },
+      "is_burnt": false,
+      "is_frozen": false,
+      "is_on_chain": true
+    },
+    {
+      "address": {
+        "resource_address": "resource_0101010101010101010101010101010101010101010101010101010101010101",
+        "id": "64e38c088099d731713823c06b379ca71b6546c6ccb51b4b6a8ba3aa391ca4a9"
+      },
+      "value": "250",
+      "status": "LockedUnconfirmed",
+      "memo": {
+        "SenderAddress": "f6f89e316e6ba5f05e5250ddd4a5d3ed39dcd038cf812cc6a154b6ec0951d25f06f832c34f9c91611d7e0b3eeb85a39f55e8f20798ae30adebec385e8398374600"
+      },
+      "sender_address": "otl_esm_17mufuvtwdwjlqhjj2rwaffwna5uae5pce7qje34p2jmwcz236f0sd7pjcd8eeytpr4lqk0htsk3e740g7gre3t3s4h47cwz7swvrw3sep2qlu",
+      "auth": {
+        "KeyAndScript": {
+          "spend_key": "26c6ca8d553ebf5633cad2f5becd608acb99bfade1005254aa59bc4fc372985a",
+          "condition_root": "6517650813b32254ff0f0947f509762d2663ea70586091654a94d4d255ba7a38"
+        }
+      },
+      "is_burnt": false,
+      "is_frozen": true,
+      "is_on_chain": false
+    },
+    {
+      "address": {
+        "resource_address": "resource_0101010101010101010101010101010101010101010101010101010101010101",
+        "id": "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8"
+      },
+      "value": "7",
+      "status": "Burnt",
+      "memo": null,
+      "sender_address": null,
+      "auth": {
+        "Script": "6517650813b32254ff0f0947f509762d2663ea70586091654a94d4d255ba7a38"
+      },
+      "is_burnt": true,
+      "is_frozen": false,
+      "is_on_chain": true
+    }
+  ]
+}

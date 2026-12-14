@@ -1,0 +1,14 @@
+: a comment the client ignores
+
+event: NewEpoch
+data: {"epoch":1093}
+
+:
+
+event: TransactionFinalized
+data: {"transaction_id":"28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8","outcome":"FeeIntentCommit"}
+
+event: SomethingNew
+data: {"x":1}
+data: {"y":2}
+

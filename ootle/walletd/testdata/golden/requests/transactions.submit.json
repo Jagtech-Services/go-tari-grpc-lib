@@ -1,0 +1,53 @@
+{
+  "transaction": {
+    "V1": {
+      "network": 38,
+      "fee_instructions": [
+        {
+          "CallMethod": {
+            "call": {
+              "Address": "component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c"
+            },
+            "method": "pay_fee",
+            "args": [
+              {
+                "Literal": "2000"
+              }
+            ]
+          }
+        }
+      ],
+      "instructions": [
+        {
+          "CallMethod": {
+            "call": {
+              "Address": "component_26cf65a80010d961aa64950a5677fd9d3852adcf3618aa7fe171f6dda8b961ae"
+            },
+            "method": "deposit_all",
+            "args": []
+          }
+        }
+      ],
+      "inputs": [],
+      "min_epoch": null,
+      "max_epoch": 1200,
+      "main_signer": "SealSigner",
+      "dry_run": false,
+      "blobs": [],
+      "nonce": 7
+    }
+  },
+  "seal_signer": {
+    "Derived": {
+      "key_branch": "account",
+      "index": 0
+    }
+  },
+  "other_signers": [],
+  "signatures": [],
+  "detect_inputs": true,
+  "detect_inputs_use_unversioned": true,
+  "lock_ids": [
+    7
+  ]
+}

@@ -1,0 +1,34 @@
+{
+ "jsonrpc": "2.0",
+ "id": 26,
+ "result": {
+  "events": [
+   {
+    "id": 42,
+    "timestamp": 1764252191000,
+    "level": "warn",
+    "topic": "consensus.leader_failure",
+    "message": "Leader failed to propose",
+    "fields": {
+     "epoch": "10990",
+     "height": "1794"
+    }
+   },
+   {
+    "id": 41,
+    "timestamp": 1764252190000,
+    "level": "info",
+    "topic": "diagnostics.cleared",
+    "message": "Cleared 17 diagnostic event(s)",
+    "fields": {
+     "count": "17"
+    }
+   }
+  ],
+  "next_cursor": 41,
+  "bounds": [
+   1,
+   42
+  ]
+ }
+}

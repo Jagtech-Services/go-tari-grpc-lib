@@ -1,0 +1,9 @@
+{
+  "name": "gateway",
+  "permissions": [
+    "stealth_utxos:read",
+    "accounts:read:component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c"
+  ],
+  "confirm_admin": false,
+  "expires_at": 1900000000
+}

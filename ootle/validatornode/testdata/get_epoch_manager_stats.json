@@ -1,0 +1,56 @@
+{
+ "jsonrpc": "2.0",
+ "id": 3,
+ "result": {
+  "current_epoch": 10990,
+  "current_block_height": 329702,
+  "current_block_hash": [
+   3,
+   10,
+   17,
+   24,
+   31,
+   38,
+   45,
+   52,
+   59,
+   66,
+   73,
+   80,
+   87,
+   94,
+   101,
+   108,
+   115,
+   122,
+   129,
+   136,
+   143,
+   150,
+   157,
+   164,
+   171,
+   178,
+   185,
+   192,
+   199,
+   206,
+   213,
+   220
+  ],
+  "is_valid": true,
+  "is_initial_scanning_complete": true,
+  "start_epoch": 10517,
+  "committee_info": {
+   "num_shards": "P256",
+   "num_shard_group_members": 4,
+   "num_committees": 4,
+   "shard_group": {
+    "start": 1,
+    "end_inclusive": 64
+   },
+   "epoch": 10990,
+   "total_power": 4
+  }
+ }
+}

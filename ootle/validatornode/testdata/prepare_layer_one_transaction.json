@@ -1,0 +1,7 @@
+{
+ "jsonrpc": "2.0",
+ "id": 32,
+ "result": {
+  "path": "/var/lib/tari/esmeralda/validator_node/l1_transactions/registration-10990.json"
+ }
+}

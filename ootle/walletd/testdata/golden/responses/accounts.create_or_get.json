@@ -1,0 +1,24 @@
+{
+  "account": {
+    "name": "payments",
+    "component_address": "component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c",
+    "view_only_key_id": {
+      "Derived": {
+        "key_branch": "view_only_key",
+        "index": 0
+      }
+    },
+    "owner_key_id": {
+      "Derived": {
+        "key_branch": "account",
+        "index": 0
+      }
+    },
+    "owner_public_key": "385641d44714003dba51b81242786a2834dfe945cce7b2b555a4018a9404bd7b",
+    "birthday_epoch": 1234,
+    "is_confirmed_on_chain": true,
+    "is_default": true
+  },
+  "address": "otl_esm_18ptyr4z8zsqrmwj3hqfyy7r29q6dl629ennm9d245sqc49qyh4amyevtufsueguhjt0x6zncau52nysx6307227knfng2ejfr80r7pslxnqwf",
+  "created": false
+}

@@ -1,0 +1,45 @@
+{
+  "accounts": [
+    {
+      "account": {
+        "name": "payments",
+        "component_address": "component_066beff582e1f7eebe63968f552d0f63f7643366c1474c34b60ea6165e34f31c",
+        "view_only_key_id": {
+          "Derived": {
+            "key_branch": "view_only_key",
+            "index": 0
+          }
+        },
+        "owner_key_id": {
+          "Derived": {
+            "key_branch": "account",
+            "index": 0
+          }
+        },
+        "owner_public_key": "385641d44714003dba51b81242786a2834dfe945cce7b2b555a4018a9404bd7b",
+        "birthday_epoch": 1234,
+        "is_confirmed_on_chain": true,
+        "is_default": true
+      },
+      "address": "otl_esm_18ptyr4z8zsqrmwj3hqfyy7r29q6dl629ennm9d245sqc49qyh4amyevtufsueguhjt0x6zncau52nysx6307227knfng2ejfr80r7pslxnqwf"
+    },
+    {
+      "account": {
+        "name": null,
+        "component_address": "component_26cf65a80010d961aa64950a5677fd9d3852adcf3618aa7fe171f6dda8b961ae",
+        "view_only_key_id": {
+          "Imported": {
+            "local_key_id": 3
+          }
+        },
+        "owner_key_id": null,
+        "owner_public_key": "f6f89e316e6ba5f05e5250ddd4a5d3ed39dcd038cf812cc6a154b6ec0951d25f",
+        "birthday_epoch": 0,
+        "is_confirmed_on_chain": false,
+        "is_default": false
+      },
+      "address": "otl_esm_17mufuvtwdwjlqhjj2rwaffwna5uae5pce7qje34p2jmwcz236f0sd7pjcd8eeytpr4lqk0htsk3e740g7gre3t3s4h47cwz7swvrw3sep2qlu"
+    }
+  ],
+  "total": 2
+}

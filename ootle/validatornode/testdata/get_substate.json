@@ -1,0 +1,23 @@
+{
+ "jsonrpc": "2.0",
+ "id": 14,
+ "result": {
+  "value": {
+   "Component": {
+    "template_address": "8f3e5f6c1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5",
+    "module_name": "Account",
+    "owner_key": "10780fe1b4d31f8350e4b881dccd8f8210ce056050ac6dd8cca88ca16710b044",
+    "owner_rule": "OwnedBySigner",
+    "access_rules": {
+     "default": "AllowAll",
+     "method_access": {}
+    },
+    "entity_id": "5b",
+    "state": {
+     "vaults": {}
+    }
+   }
+  },
+  "status": "Up"
+ }
+}

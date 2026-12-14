@@ -1,0 +1,21 @@
+{
+ "jsonrpc": "2.0",
+ "id": 25,
+ "result": {
+  "tx_pool": [
+   {
+    "transaction_id": "8c1b7e2a5d6f4e3c9b0a1d2e3f405162738495a6b7c8d9eaf0b1c2d3e4f50617",
+    "evidence": {},
+    "is_global": false,
+    "transaction_fee": 1250,
+    "leader_fee": null,
+    "stage": "New",
+    "pending_stage": null,
+    "original_decision": "Commit",
+    "local_decision": null,
+    "remote_decision": null,
+    "is_ready": true
+   }
+  ]
+ }
+}

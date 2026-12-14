@@ -1,0 +1,18 @@
+{
+ "jsonrpc": "2.0",
+ "id": 12,
+ "result": {
+  "vns": [
+   {
+    "public_key": "10780fe1b4d31f8350e4b881dccd8f8210ce056050ac6dd8cca88ca16710b044",
+    "shard_key": "0f37a1c90e6d2b4f81c3d5e7f9a1b3c5d7e9f1a3b5c7d9e1f3a5b7c9d1e3f5a70000000000000000",
+    "sidechain_id": null
+   },
+   {
+    "public_key": "c480fe3a76f03dcdce8d7c85ac7d0001ec97b667260172709b23818c8707e503",
+    "shard_key": "a4c2e6081b3d5f7092b4d6f8a0c2e4f6182a3c4e5f607182a3b4c5d6e7f809100000000000000000",
+    "sidechain_id": null
+   }
+  ]
+ }
+}

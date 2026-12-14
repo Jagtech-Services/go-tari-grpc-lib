@@ -1,0 +1,42 @@
+on:
+  schedule:
+    # Weekly, Monday 06:17 UTC.
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      tari_tag:
+        description: 'tari release tag to check the gRPC protos against (default: latest)'
+        required: false
+      ootle_tag:
+        description: 'tari-ootle release tag to check the Ootle packages against (default: latest)'
+        required: false
+
+name: upstream-drift
+
+permissions:
+  contents: read
+
+# A failing job means upstream changed a wire format this library mirrors:
+# regenerate (scripts/update-tari-grpc.sh) or update the Ootle types, then
+# re-record (OOTLE_DRIFT_UPDATE=1 scripts/check-ootle-drift.sh <tag>).
+jobs:
+  tari-grpc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare tari gRPC protos
+        env:
+          TAG: ${{ inputs.tari_tag }}
+        run: scripts/check-tari-grpc-drift.sh ${TAG:+"$TAG"}
+
+  ootle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: Compare Ootle wire types
+        env:
+          TAG: ${{ inputs.ootle_tag }}
+        run: scripts/check-ootle-drift.sh ${TAG:+"$TAG"}
