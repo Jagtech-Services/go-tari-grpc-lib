@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/Jagtech-Services/go-tari-grpc-lib/v3/ootle/internal/jsonstream"
 )
@@ -1244,6 +1245,16 @@ func TestAnswerBodiesAreNotQuoted(t *testing.T) {
 		{name: "request percent-encoded", status: http.StatusForbidden, echo: func(req []byte) string {
 			return `<html><a href="/retry?body=` + url.QueryEscape(string(req)) + `">retry</a></html>`
 		}},
+		// Or in a form that leaves no JSON-RPC member whole as received,
+		// which removing control characters and invalid UTF-8 for the
+		// excerpt joins up again: UTF-16, or a line break every few
+		// characters.
+		{name: "request in UTF-16LE", status: http.StatusForbidden, echo: func(req []byte) string {
+			return utf16LE("<html><pre>" + string(req) + "</pre></html>")
+		}},
+		{name: "request split by CR LF", status: http.StatusForbidden, echo: func(req []byte) string {
+			return "<html><pre>" + splitEvery(string(req), "\r\n", 4) + "</pre></html>"
+		}},
 	}
 	// An answer without its jsonrpc member (garbled, or rewritten by a
 	// proxy), embedded with its quotes escaped in each form an echo may give
@@ -1312,6 +1323,26 @@ func TestAnswerBodiesAreNotQuoted(t *testing.T) {
 	if !errors.As(err, &httpErr) || httpErr.Body != "<html>502 Bad Gateway</html>" {
 		t.Errorf("proxy page: %v, Body %q", err, httpErr.Body)
 	}
+}
+
+// utf16LE encodes s as UTF-16LE, after a byte order mark.
+func utf16LE(s string) string {
+	out := []byte{0xff, 0xfe}
+	for _, u := range utf16.Encode([]rune(s)) {
+		out = append(out, byte(u), byte(u>>8))
+	}
+	return string(out)
+}
+
+// splitEvery returns s with sep after every n bytes.
+func splitEvery(s, sep string, n int) string {
+	var b strings.Builder
+	for len(s) > n {
+		b.WriteString(s[:n] + sep)
+		s = s[n:]
+	}
+	b.WriteString(s)
+	return b.String()
 }
 
 // TestLongErrorBodiesAreNotQuoted: an *HTTPError quotes only a body it has

@@ -154,14 +154,16 @@ type HTTPError struct {
 	// "[redacted]": a proxy's error page may echo the request.
 	// Where the body was cut, its end is dropped, since a credential cut in
 	// two cannot be recognised. Body is empty for a JSON-RPC answer, and for
-	// a body that reads like JSON-RPC, however a proxy that embeds it has
-	// escaped its quotes (as a JSON string, as HTML, or percent-encoded): one
-	// that contains the word jsonrpc, in any case, or a result or params
-	// member name right after a quote. That is the daemon's output or the
-	// client's request, which can carry credentials the client cannot know,
-	// such as the token auth.request answers with or the key in hex that
-	// keys.import sends. Body is empty too for a body over 64 KiB, or one
-	// that could not be read to its end: the client does not look through
+	// a body that reads like JSON-RPC, as received or once control characters
+	// and invalid UTF-8 are removed (which joins up a request echoed in
+	// UTF-16, or with a line break every few characters), however a proxy
+	// that embeds it has escaped its quotes (as a JSON string, as HTML, or
+	// percent-encoded): one that contains the word jsonrpc, in any case, or a
+	// result or params member name right after a quote. That is the daemon's
+	// output or the client's request, which can carry credentials the client
+	// cannot know, such as the token auth.request answers with or the key in
+	// hex that keys.import sends. Body is empty too for a body over 64 KiB, or
+	// one that could not be read to its end: the client does not look through
 	// such a body for JSON-RPC.
 	Body string
 	// result reports that the response was a JSON-RPC answer with a result,
@@ -634,19 +636,26 @@ func errorBodyKeep(secrets *redact.Secrets) int { return maxErrorBodyBytes + sec
 // (or may go on) past it.
 //
 // It keeps no excerpt of a JSON-RPC answer, nor of a body that reads like one
-// (a JSON-RPC document cut short or garbled, or a proxy echoing the request,
-// plain or escaped in a JSON string or an HTML page; see readsLikeJSONRPC):
-// such a body is the daemon's output or the client's request, and can carry
-// credentials the client cannot know to redact, such as the token
-// auth.request answers with or the key in hex that keys.import sends. Its
-// status says enough. A JSON-RPC member can come after such a credential, so
-// httpError looks through the whole body, not only what an excerpt keeps. So
-// that a server cannot make that cost seconds of CPU per call, a body longer
-// than maxErrorScanBytes, or not read to its end, is not looked through, and
-// keeps no excerpt.
+// as received or once cleaned of control characters and invalid UTF-8 (a
+// JSON-RPC document cut short or garbled, or a proxy echoing the request,
+// plain, escaped in a JSON string or an HTML page, in UTF-16, or split by
+// line breaks; see readsLikeJSONRPC): such a body is the daemon's output or
+// the client's request, and can carry credentials the client cannot know to
+// redact, such as the token auth.request answers with or the key in hex that
+// keys.import sends. Its status says enough. A JSON-RPC member can come after
+// such a credential, so httpError looks through the whole body, not only what
+// an excerpt keeps. So that a server cannot make that cost seconds of CPU per
+// call, a body longer than maxErrorScanBytes, or not read to its end, is not
+// looked through, and keeps no excerpt.
 func httpError(status int, body []byte, more, result bool, secrets *redact.Secrets) *HTTPError {
-	if result || more || len(body) > maxErrorScanBytes || readsLikeJSONRPC(body) {
+	if result || more || len(body) > maxErrorScanBytes {
 		return &HTTPError{StatusCode: status, result: result}
+	}
+	// The excerpt is cleaned text, which joins up what the body splits with
+	// characters cleanText removes (the NULs of UTF-16, a CR LF every few
+	// characters), so look through the body both as received and cleaned.
+	if readsLikeJSONRPC(body) || readsLikeJSONRPC([]byte(cleanText(string(body)))) {
+		return &HTTPError{StatusCode: status}
 	}
 	cut := false
 	if keep := errorBodyKeep(secrets); len(body) > keep {
