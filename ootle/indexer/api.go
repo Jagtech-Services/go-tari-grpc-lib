@@ -161,14 +161,22 @@ func (c *Client) GetInfo(ctx context.Context) (*GetIndexerInfoResponse, error) {
 // other methods would not decode its answers either.
 //
 // It does not compare versions: an indexer of another release whose /info
-// still decodes passes, and its other answers are read as v0.57.0's. An
-// answer that lost or renamed a required member, retyped a member or holds
-// an unknown enum variant then fails with ErrInvalidResponse, but added
-// members are skipped, a lost or renamed optional member reads as absent,
+// still decodes passes, and its other answers are read as v0.57.0's. Such
+// an answer fails with ErrInvalidResponse where a required member was lost
+// or renamed, a member's JSON type changed, a hash, key, id, address, time
+// or base64 value changed form, or a network, transaction result,
+// decision, finalize outcome, substate state, UTXO update or preshard
+// count is one this package does not know. But added members are skipped,
+// a lost or renamed optional member reads as absent, the other enums
+// (AbortReason and TransactionSource among them) keep an unknown value as
+// received, the raw JSON of a transaction entry's transaction and of a
+// template's definition, and every CBOR value, are passed on unchecked,
 // and a member whose meaning changed is read as before: none of these is
-// detected. Call CheckCompatible on the returned info, which accepts any
-// patch release of ootle.UpstreamVersion's minor release. A client that
-// moves funds should refuse, or alert on, an indexer it rejects, until this
+// detected.
+//
+// Call CheckCompatible on the returned info, which accepts any patch
+// release of ootle.UpstreamVersion's minor release. A client that moves
+// funds should refuse, or alert on, an indexer it rejects, until this
 // package's drift check (scripts/check-ootle-drift.sh) has been run against
 // that release. An indexer swapped behind the same URL is not noticed after
 // the call: a long-running client that must not mix networks calls

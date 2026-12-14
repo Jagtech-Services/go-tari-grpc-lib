@@ -162,7 +162,10 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		// version it reports has no v, so CheckCompatible compares it.
 		{"R4-VERSION", "Client.VerifyNetwork", []string{
 			"It does not compare versions",
-			"added\nmembers are skipped, a lost or renamed optional member reads as absent,\nand a member whose meaning changed is read as before: none of these is\ndetected",
+			"But added members are skipped,\na lost or renamed optional member reads as absent",
+			"the other enums\n(AbortReason and TransactionSource among them) keep an unknown value as\nreceived",
+			"template's definition, and every CBOR value, are passed on unchecked",
+			"a member whose meaning changed is read as before: none of these is\ndetected",
 			"Call CheckCompatible on the returned info",
 			"should refuse, or alert on, an indexer it rejects",
 		}},
@@ -220,6 +223,9 @@ func TestDocs_SafetyGuidance(t *testing.T) {
 		{"R4-VERSION", "a route whose answer changed then fails on its own"},
 		{"R4-VERSION", "compare the returned Version with ootle.UpstreamVersion"},
 		{"R4-VERSION", "VerifyNetwork tells an indexer of another version apart"},
+		// Neither a retyped member (a raw JSON or CBOR one is not looked
+		// into) nor an unknown variant of most enums fails decoding.
+		{"L4-VERSION", "retyped a member or holds an unknown enum variant"},
 	} {
 		for decl, text := range docs {
 			if strings.Contains(flat(text), flat(tc.phrase)) {
